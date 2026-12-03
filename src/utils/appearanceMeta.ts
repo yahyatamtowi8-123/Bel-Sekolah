@@ -73,6 +73,13 @@ export interface FontMeta {
 
 export const FONT_PRESETS: FontMeta[] = [
   {
+    id: 'playfair_lora',
+    label: 'Klasik Akademik (Serif)',
+    description: 'Tipografi default institusi pendidikan yang formal, rapi, dan elegan.',
+    displayFamily: '"Playfair Display", Georgia, serif',
+    sansFamily: '"Lora", Georgia, serif',
+  },
+  {
     id: 'jakarta_dm',
     label: 'Plus Jakarta & DM Sans',
     description: 'Standar modern, bersih, dan sangat terbaca untuk jadwal & panel.',
@@ -99,13 +106,6 @@ export const FONT_PRESETS: FontMeta[] = [
     description: 'Tipografi ekspresif kontemporer dengan judul berkarakter.',
     displayFamily: '"Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif',
     sansFamily: '"Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif',
-  },
-  {
-    id: 'playfair_lora',
-    label: 'Klasik Akademik (Serif)',
-    description: 'Nuansa institusi pendidikan formal dan elegan.',
-    displayFamily: '"Playfair Display", Georgia, serif',
-    sansFamily: '"Lora", Georgia, serif',
   },
 ];
 
@@ -140,7 +140,7 @@ export const BACKGROUND_ACCENT_PRESETS: BackgroundAccentMeta[] = [
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   themeId: 'nusantara_blue',
-  fontId: 'jakarta_dm',
+  fontId: 'playfair_lora',
   bgAccent: 'mesh_aurora',
   showAuthorCredit: true,
 };

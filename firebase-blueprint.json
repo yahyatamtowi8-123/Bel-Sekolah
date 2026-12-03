@@ -211,6 +211,16 @@
         "role": { "type": "string", "enum": ["school_admin"] },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "approvedAt": { "type": "string", "maxLength": 60 },
+        "proStatus": { "type": "string", "enum": ["none", "pending", "active", "expired"] },
+        "proActivatedAt": { "type": "string", "maxLength": 60 },
+        "proExpiresAt": { "type": "string", "maxLength": 60 },
+        "proRequestedAt": { "type": "string", "maxLength": 60 },
+        "proPaymentMethod": { "type": "string", "maxLength": 32 },
+        "proPaymentNote": { "type": "string", "maxLength": 240 },
+        "proPaymentProofDataUrl": { "type": "string", "maxLength": 450000 },
+        "proPaymentProofName": { "type": "string", "maxLength": 160 },
+        "proPaymentProofMime": { "type": "string", "maxLength": 60 },
+        "proPaymentProofSizeBytes": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -257,6 +267,9 @@
         "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "role": { "type": "string", "enum": ["school_admin"] },
+        "proStatus": { "type": "string", "enum": ["none", "pending", "active", "expired"] },
+        "proActivatedAt": { "type": "string", "maxLength": 60 },
+        "proExpiresAt": { "type": "string", "maxLength": 60 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "schoolId", "username", "schoolName", "passwordHash", "status", "role", "updatedAt"]
@@ -272,7 +285,7 @@
         "username": { "type": "string", "minLength": 1, "maxLength": 60 },
         "actionType": {
           "type": "string",
-          "enum": ["login", "logout", "broadcast", "manual_bell", "live_paging", "schedule_edit", "audio_settings", "identity_update", "backup_json", "reset"]
+          "enum": ["login", "logout", "broadcast", "manual_bell", "live_paging", "schedule_edit", "audio_settings", "identity_update", "backup_json", "reset", "pro_payment", "pro_activation"]
         },
         "description": { "type": "string", "minLength": 1, "maxLength": 500 },
         "timeLabel": { "type": "string", "minLength": 5, "maxLength": 12 },

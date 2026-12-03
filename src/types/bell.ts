@@ -76,6 +76,10 @@ export type UserRole = 'master_admin' | 'school_admin';
 
 export type SchoolApprovalStatus = 'pending' | 'approved' | 'rejected';
 
+export type ProSubscriptionStatus = 'none' | 'pending' | 'active' | 'expired';
+
+export type ProPaymentMethodId = 'bank_transfer' | 'ewallet' | 'qris';
+
 export interface SchoolAccount {
   id: string;
   username: string;
@@ -90,6 +94,16 @@ export interface SchoolAccount {
   createdAt: string;
   updatedAt: string;
   approvedAt?: string;
+  proStatus?: ProSubscriptionStatus;
+  proActivatedAt?: string;
+  proExpiresAt?: string;
+  proRequestedAt?: string;
+  proPaymentMethod?: string;
+  proPaymentNote?: string;
+  proPaymentProofDataUrl?: string | null;
+  proPaymentProofName?: string | null;
+  proPaymentProofMime?: string | null;
+  proPaymentProofSizeBytes?: number;
 }
 
 export interface AuthSession {
@@ -165,7 +179,9 @@ export type SchoolActivityAction =
   | 'audio_settings'
   | 'identity_update'
   | 'backup_json'
-  | 'reset';
+  | 'reset'
+  | 'pro_payment'
+  | 'pro_activation';
 
 export interface SchoolActivityEntry {
   id: string;
@@ -187,6 +203,9 @@ export interface SchoolAuthLookupRecord {
   status: SchoolApprovalStatus;
   role: 'school_admin';
   updatedAt: string;
+  proStatus?: ProSubscriptionStatus;
+  proActivatedAt?: string;
+  proExpiresAt?: string;
 }
 
 export interface GlobalAppSettings {

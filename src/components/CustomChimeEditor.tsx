@@ -2,6 +2,8 @@ import { useState } from 'react';
 import {
   CheckCircle2,
   Copy,
+  Crown,
+  Lock,
   Music2,
   Play,
   Plus,
@@ -22,7 +24,9 @@ import type {
 
 interface CustomChimeEditorProps {
   settings: AudioSettings;
+  isProActive: boolean;
   onUpdateSettings: (next: AudioSettings) => void;
+  onLockedFeature: (featureName: string) => void;
   onPreviewChime: (
     preset: ChimePresetId,
     customDataUrl: string | null,
@@ -96,7 +100,9 @@ const STARTER_MELODY_TEMPLATES: {
 
 export function CustomChimeEditor({
   settings,
+  isProActive,
   onUpdateSettings,
+  onLockedFeature,
   onPreviewChime,
 }: CustomChimeEditorProps) {
   const [target, setTarget] = useState<'opening' | 'closing' | 'pre_bell'>('opening');
@@ -235,11 +241,29 @@ export function CustomChimeEditor({
     >
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="flex items-start gap-2.5">
-          <Music2 className="h-5 w-5 text-blue-700 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+          {isProActive ? (
+            <Music2 className="h-5 w-5 text-blue-700 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+          ) : (
+            <Lock className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-label="Terkunci Mode Pro" />
+          )}
           <div>
-            <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-              Editor & Komposer Nada Bel Sesuai Keinginan
-            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Editor & Komposer Nada Bel Sesuai Keinginan
+              </h4>
+              {!isProActive && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan')
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+                  Khusus Mode Pro
+                </button>
+              )}
+            </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
               Rangkai notasi musik, frekuensi (Hz), waktu tunda, durasi gema, dan jenis gelombang suara Anda sendiri. Otomatis tersinkron ke seluruh perangkat.
             </p>
@@ -288,6 +312,27 @@ export function CustomChimeEditor({
         </div>
       </div>
 
+      {!isProActive && (
+        <div className="rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Komposer Nada Bel Kustom hanya dapat diedit dan diterapkan pada Mode Pro.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan')
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+            Buka Mode Pro
+          </button>
+        </div>
+      )}
+
       {/* Starter Melodies & Playback Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -298,16 +343,36 @@ export function CustomChimeEditor({
             <button
               key={tpl.id}
               type="button"
-              onClick={() => applyTemplate(tpl.notes, tpl.id)}
-              className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-sky-950/40 hover:border-blue-300 transition-colors cursor-pointer"
+              onClick={() => {
+                if (!isProActive) {
+                  onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan');
+                  return;
+                }
+                applyTemplate(tpl.notes, tpl.id);
+              }}
+              className={`rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer ${
+                !isProActive
+                  ? 'opacity-65'
+                  : 'hover:bg-blue-50 dark:hover:bg-sky-950/40 hover:border-blue-300'
+              }`}
             >
               {tpl.label}
             </button>
           ))}
           <button
             type="button"
-            onClick={handleResetDefault}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            onClick={() => {
+              if (!isProActive) {
+                onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan');
+                return;
+              }
+              handleResetDefault();
+            }}
+            className={`inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 transition-colors cursor-pointer ${
+              !isProActive
+                ? 'opacity-65'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
             Reset
@@ -318,25 +383,49 @@ export function CustomChimeEditor({
           <button
             type="button"
             data-testid="play-custom-notes-btn"
-            onClick={() => onPreviewChime('custom_notes', null, currentNotes)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap cursor-pointer"
+            onClick={() => {
+              if (!isProActive) {
+                onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan');
+                return;
+              }
+              onPreviewChime('custom_notes', null, currentNotes);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-blue-800 dark:text-sky-300 transition-colors whitespace-nowrap cursor-pointer ${
+              !isProActive ? 'opacity-65' : 'hover:bg-blue-100 dark:hover:bg-sky-900/50'
+            }`}
           >
-            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            {!isProActive ? (
+              <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            )}
             Putar Nada Buatan Sendiri
           </button>
 
           <button
             type="button"
             data-testid="apply-custom-notes-btn"
-            onClick={handleActivateCustomNotes}
+            onClick={() => {
+              if (!isProActive) {
+                onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan');
+                return;
+              }
+              handleActivateCustomNotes();
+            }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              isActiveAsChime
+              !isProActive
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                : isActiveAsChime
                 ? 'bg-emerald-600 text-white'
                 : 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 hover:bg-blue-800 dark:hover:bg-sky-400'
             }`}
           >
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            {isActiveAsChime
+            {!isProActive ? (
+              <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {isActiveAsChime && isProActive
               ? `Aktif Sebagai ${
                   target === 'opening'
                     ? 'Bel Pembuka'
@@ -356,7 +445,7 @@ export function CustomChimeEditor({
       </div>
 
       {/* Note List Rows */}
-      <div className="space-y-2.5">
+      <div className={`space-y-2.5 ${!isProActive ? 'opacity-60 pointer-events-none select-none' : ''}`}>
         {currentNotes.map((note, idx) => {
           const matchedPitch = MUSICAL_PITCH_PRESETS.find(
             (p) => Math.abs(p.freq - note.freq) < 0.8
@@ -372,6 +461,7 @@ export function CustomChimeEditor({
                   Not #{idx + 1} (Tangga Nada)
                 </label>
                 <select
+                  disabled={!isProActive}
                   value={matchedPitch ? String(matchedPitch.freq) : 'custom'}
                   onChange={(e) => {
                     if (e.target.value === 'custom') return;
@@ -401,6 +491,7 @@ export function CustomChimeEditor({
                 </label>
                 <input
                   type="number"
+                  disabled={!isProActive}
                   min={110}
                   max={2200}
                   step={1}
@@ -419,6 +510,7 @@ export function CustomChimeEditor({
                 </label>
                 <input
                   type="number"
+                  disabled={!isProActive}
                   min={0}
                   max={10}
                   step={0.05}
@@ -441,6 +533,7 @@ export function CustomChimeEditor({
                 </label>
                 <input
                   type="number"
+                  disabled={!isProActive}
                   min={0.12}
                   max={4}
                   step={0.05}
@@ -462,6 +555,7 @@ export function CustomChimeEditor({
                   Karakter Suara
                 </label>
                 <select
+                  disabled={!isProActive}
                   value={note.waveform}
                   onChange={(e) =>
                     handleUpdateNote(note.id, {
@@ -483,7 +577,7 @@ export function CustomChimeEditor({
                   type="button"
                   title="Duplikasi not ini"
                   aria-label={`Duplikasi not ${idx + 1}`}
-                  disabled={currentNotes.length >= 16}
+                  disabled={!isProActive || currentNotes.length >= 16}
                   onClick={() => handleDuplicateNote(note)}
                   className="rounded-md border border-slate-200 dark:border-slate-700 p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                 >
@@ -493,7 +587,7 @@ export function CustomChimeEditor({
                   type="button"
                   title="Hapus not ini"
                   aria-label={`Hapus not ${idx + 1}`}
-                  disabled={currentNotes.length <= 1}
+                  disabled={!isProActive || currentNotes.length <= 1}
                   onClick={() => handleDeleteNote(note.id)}
                   className="rounded-md border border-red-200 dark:border-red-900/50 p-1.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
                 >
@@ -509,11 +603,23 @@ export function CustomChimeEditor({
         <button
           type="button"
           data-testid="add-custom-note-btn"
-          disabled={currentNotes.length >= 16}
-          onClick={handleAddNote}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-blue-400 dark:border-sky-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-sky-300 hover:bg-blue-50 dark:hover:bg-sky-950/40 disabled:opacity-40 transition-colors cursor-pointer"
+          disabled={isProActive && currentNotes.length >= 16}
+          onClick={() => {
+            if (!isProActive) {
+              onLockedFeature('Editor & Komposer Nada Bel Sesuai Keinginan');
+              return;
+            }
+            handleAddNote();
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg border border-dashed border-blue-400 dark:border-sky-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-sky-300 hover:bg-blue-50 dark:hover:bg-sky-950/40 disabled:opacity-40 transition-colors cursor-pointer ${
+            !isProActive ? 'opacity-75' : ''
+          }`}
         >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          {!isProActive ? (
+            <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          ) : (
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
           Tambah Not Baru ({currentNotes.length}/16)
         </button>
 

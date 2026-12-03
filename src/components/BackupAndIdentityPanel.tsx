@@ -3,7 +3,9 @@ import {
   AlertCircle,
   Building2,
   CheckCircle2,
+  Crown,
   Download,
+  Lock,
   Music,
   Play,
   RotateCcw,
@@ -28,6 +30,7 @@ import type {
 import { audioEngine } from '../utils/audioEngine';
 import { compressAudioFileToDataUrl } from '../utils/audioMedia';
 import { CHIME_PRESET_LABELS } from '../utils/categoryMeta';
+import { isSchoolIdentityLocked } from '../utils/proTierLogic';
 import { parseBackupPayload } from '../utils/scheduleLogic';
 import type { GlobalOpeningSoundConfig } from '../utils/storage';
 import { DatabaseSyncPanel } from './DatabaseSyncPanel';
@@ -38,6 +41,7 @@ export type BackupSubView = 'cloud_sync' | 'identitas' | 'json_backup' | 'reset'
 interface BackupAndIdentityPanelProps {
   activeSubMenu: BackupSubView;
   session: AuthSession;
+  isProActive: boolean;
   identity: SchoolIdentity;
   audioSettings: AudioSettings;
   activeProfile: ScheduleProfileId;
@@ -58,6 +62,7 @@ interface BackupAndIdentityPanelProps {
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   onPullFromAppsScript: () => void;
+  onLockedFeature: (featureName: string) => void;
 }
 
 const OPENING_CHIME_OPTIONS: ChimePresetId[] = [
@@ -79,6 +84,7 @@ const OPENING_CHIME_OPTIONS: ChimePresetId[] = [
 export function BackupAndIdentityPanel({
   activeSubMenu,
   session,
+  isProActive,
   identity,
   audioSettings,
   activeProfile,
@@ -99,8 +105,10 @@ export function BackupAndIdentityPanel({
   onSignInGoogle,
   onSignOutGoogle,
   onPullFromAppsScript,
+  onLockedFeature,
 }: BackupAndIdentityPanelProps) {
   const isMasterAdmin = session.role === 'master_admin';
+  const identityLocked = isSchoolIdentityLocked(isMasterAdmin, isProActive);
   const effectiveSubMenu: BackupSubView =
     !isMasterAdmin && activeSubMenu === 'cloud_sync'
       ? 'identitas'
@@ -359,11 +367,16 @@ export function BackupAndIdentityPanel({
       {effectiveSubMenu === 'identitas' && (
         <section
           aria-label="Identitas Sekolah"
+          data-testid="school-identity-section"
           className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-5"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div className="flex items-center gap-2.5">
-              <Building2 className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+              {identityLocked ? (
+                <Lock className="h-5 w-5 text-amber-600 dark:text-amber-400" aria-label="Terkunci Mode Pro" />
+              ) : (
+                <Building2 className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+              )}
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
                   {isMasterAdmin
@@ -373,12 +386,36 @@ export function BackupAndIdentityPanel({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {isMasterAdmin
                     ? 'Logo yang Anda unggah di sini otomatis menggantikan ikon bel di halaman Login dan Layar Pembuka pada semua perangkat.'
+                    : identityLocked
+                    ? 'Pengubahan nama sekolah dan unggah logo sekolah tersedia pada akun Mode Pro.'
                     : 'Ubah nama sekolah, subjudul, dan unggah logo sekolah yang tampil di dashboard.'}
                 </p>
               </div>
             </div>
             <PWAInstallButton />
           </div>
+
+          {identityLocked && (
+            <div
+              data-testid="identity-pro-locked-banner"
+              className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Identitas & Logo Sekolah terkunci di Mode Reguler. Aktifkan Mode Pro untuk mengubah nama, subjudul, dan mengunggah logo sekolah.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onLockedFeature('Identitas & Logo Sekolah')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+                Aktifkan Mode Pro
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
@@ -391,15 +428,24 @@ export function BackupAndIdentityPanel({
               <input
                 id="school-name-input"
                 type="text"
+                readOnly={identityLocked}
                 value={identity.name}
-                onChange={(e) =>
+                onClick={() => {
+                  if (identityLocked) {
+                    onLockedFeature('Identitas & Logo Sekolah');
+                  }
+                }}
+                onChange={(e) => {
+                  if (identityLocked) return;
                   onUpdateIdentity({
                     ...identity,
                     name: e.target.value,
-                  })
-                }
+                  });
+                }}
                 placeholder="Contoh: SMA Negeri 1 Nusantara"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none ${
+                  identityLocked ? 'opacity-65 cursor-not-allowed' : ''
+                }`}
               />
             </div>
 
@@ -413,15 +459,24 @@ export function BackupAndIdentityPanel({
               <input
                 id="school-subtitle-input"
                 type="text"
+                readOnly={identityLocked}
                 value={identity.subtitle}
-                onChange={(e) =>
+                onClick={() => {
+                  if (identityLocked) {
+                    onLockedFeature('Identitas & Logo Sekolah');
+                  }
+                }}
+                onChange={(e) => {
+                  if (identityLocked) return;
                   onUpdateIdentity({
                     ...identity,
                     subtitle: e.target.value,
-                  })
-                }
+                  });
+                }}
                 placeholder="Contoh: Sistem Audio Sekolah Otomatis"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none ${
+                  identityLocked ? 'opacity-65 cursor-not-allowed' : ''
+                }`}
               />
             </div>
           </div>
@@ -441,19 +496,31 @@ export function BackupAndIdentityPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                {isMasterAdmin ? 'Unggah Logo Aplikasi' : 'Unggah Logo Sekolah'}
-                <input
-                  data-testid="upload-logo-input"
-                  type="file"
-                  accept="image/*"
-                  onChange={handleLogoUpload}
-                  className="sr-only"
-                />
-              </label>
+              {identityLocked ? (
+                <button
+                  type="button"
+                  data-testid="locked-upload-logo-btn"
+                  onClick={() => onLockedFeature('Identitas & Logo Sekolah')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Unggah Logo Sekolah (Mode Pro)
+                </button>
+              ) : (
+                <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isMasterAdmin ? 'Unggah Logo Aplikasi' : 'Unggah Logo Sekolah'}
+                  <input
+                    data-testid="upload-logo-input"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="sr-only"
+                  />
+                </label>
+              )}
 
-              {identity.logoDataUrl && (
+              {identity.logoDataUrl && !identityLocked && (
                 <button
                   type="button"
                   onClick={() =>

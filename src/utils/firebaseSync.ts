@@ -37,6 +37,8 @@ import type {
   CustomAnnouncementPreset,
   CustomBellNote,
   GlobalAppSettings,
+  ProPaymentMethodId,
+  ProSubscriptionStatus,
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
@@ -588,6 +590,13 @@ export async function pushSchoolAuthLookupEntries(
         passwordHash: clampString(account.passwordHash, 200),
         status: account.status,
         role: 'school_admin' as const,
+        proStatus: account.proStatus ?? 'none',
+        proActivatedAt: account.proActivatedAt
+          ? clampString(account.proActivatedAt, 60)
+          : null,
+        proExpiresAt: account.proExpiresAt
+          ? clampString(account.proExpiresAt, 60)
+          : null,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -639,6 +648,20 @@ export async function fetchSchoolAuthLookupFromFirestore(
                 ? d.status
                 : 'pending',
             role: 'school_admin',
+            proStatus:
+              d.proStatus === 'pending' ||
+              d.proStatus === 'active' ||
+              d.proStatus === 'expired'
+                ? (d.proStatus as ProSubscriptionStatus)
+                : 'none',
+            proActivatedAt:
+              typeof d.proActivatedAt === 'string' && d.proActivatedAt
+                ? d.proActivatedAt
+                : undefined,
+            proExpiresAt:
+              typeof d.proExpiresAt === 'string' && d.proExpiresAt
+                ? d.proExpiresAt
+                : undefined,
             createdAt: nowIso,
             updatedAt: toIsoStringSafe(d.updatedAt, nowIso),
           };
@@ -659,6 +682,12 @@ export async function pushSchoolAccountToFirestore(
   const path = `schoolAccounts/${safeId}`;
   const ref = doc(db, 'schoolAccounts', safeId);
 
+  const safeProofDataUrl =
+    account.proPaymentProofDataUrl &&
+    account.proPaymentProofDataUrl.length <= 450000
+      ? account.proPaymentProofDataUrl
+      : null;
+
   const basePayload = {
     id: safeId,
     username: clampString(account.username.trim().toLowerCase(), 40),
@@ -671,6 +700,36 @@ export async function pushSchoolAccountToFirestore(
     role: 'school_admin' as const,
     ownerUid: account.ownerUid ? clampString(account.ownerUid, 128) : null,
     approvedAt: account.approvedAt ? clampString(account.approvedAt, 60) : null,
+    proStatus: account.proStatus ?? ('none' as const),
+    proActivatedAt: account.proActivatedAt
+      ? clampString(account.proActivatedAt, 60)
+      : null,
+    proExpiresAt: account.proExpiresAt
+      ? clampString(account.proExpiresAt, 60)
+      : null,
+    proRequestedAt: account.proRequestedAt
+      ? clampString(account.proRequestedAt, 60)
+      : null,
+    proPaymentMethod: account.proPaymentMethod
+      ? clampString(account.proPaymentMethod, 32)
+      : null,
+    proPaymentNote: account.proPaymentNote
+      ? clampString(account.proPaymentNote, 240)
+      : null,
+    proPaymentProofDataUrl: safeProofDataUrl,
+    proPaymentProofName: account.proPaymentProofName
+      ? clampString(account.proPaymentProofName, 160)
+      : null,
+    proPaymentProofMime: account.proPaymentProofMime
+      ? clampString(account.proPaymentProofMime, 60)
+      : null,
+    proPaymentProofSizeBytes:
+      typeof account.proPaymentProofSizeBytes === 'number'
+        ? Math.max(
+            0,
+            Math.min(307200, Math.round(account.proPaymentProofSizeBytes))
+          )
+        : null,
   };
 
   try {
@@ -731,6 +790,51 @@ export async function loadSchoolAccountsFromFirestore(): Promise<
           role: 'school_admin',
           ownerUid: typeof d.ownerUid === 'string' ? d.ownerUid : undefined,
           approvedAt: typeof d.approvedAt === 'string' ? d.approvedAt : undefined,
+          proStatus:
+            d.proStatus === 'pending' ||
+            d.proStatus === 'active' ||
+            d.proStatus === 'expired'
+              ? (d.proStatus as ProSubscriptionStatus)
+              : 'none',
+          proActivatedAt:
+            typeof d.proActivatedAt === 'string' && d.proActivatedAt
+              ? d.proActivatedAt
+              : undefined,
+          proExpiresAt:
+            typeof d.proExpiresAt === 'string' && d.proExpiresAt
+              ? d.proExpiresAt
+              : undefined,
+          proRequestedAt:
+            typeof d.proRequestedAt === 'string' && d.proRequestedAt
+              ? d.proRequestedAt
+              : undefined,
+          proPaymentMethod:
+            d.proPaymentMethod === 'bank_transfer' ||
+            d.proPaymentMethod === 'ewallet' ||
+            d.proPaymentMethod === 'qris'
+              ? (d.proPaymentMethod as ProPaymentMethodId)
+              : undefined,
+          proPaymentNote:
+            typeof d.proPaymentNote === 'string' && d.proPaymentNote
+              ? d.proPaymentNote
+              : undefined,
+          proPaymentProofDataUrl:
+            typeof d.proPaymentProofDataUrl === 'string' &&
+            d.proPaymentProofDataUrl
+              ? d.proPaymentProofDataUrl
+              : undefined,
+          proPaymentProofName:
+            typeof d.proPaymentProofName === 'string' && d.proPaymentProofName
+              ? d.proPaymentProofName
+              : undefined,
+          proPaymentProofMime:
+            typeof d.proPaymentProofMime === 'string' && d.proPaymentProofMime
+              ? d.proPaymentProofMime
+              : undefined,
+          proPaymentProofSizeBytes:
+            typeof d.proPaymentProofSizeBytes === 'number'
+              ? d.proPaymentProofSizeBytes
+              : undefined,
           createdAt: toIsoStringSafe(d.createdAt, nowIso),
           updatedAt: toIsoStringSafe(d.updatedAt, nowIso),
         });

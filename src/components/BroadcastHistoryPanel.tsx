@@ -55,6 +55,8 @@ const ACTIVITY_LABELS: Record<SchoolActivityAction, string> = {
   identity_update: 'Update Identitas',
   backup_json: 'Cadangan JSON',
   reset: 'Reset Jadwal',
+  pro_payment: 'Pembayaran Mode Pro',
+  pro_activation: 'Aktivasi Mode Pro',
 };
 
 const ACTIVITY_COLORS: Record<SchoolActivityAction, string> = {
@@ -68,6 +70,8 @@ const ACTIVITY_COLORS: Record<SchoolActivityAction, string> = {
   identity_update: 'text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60',
   backup_json: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
   reset: 'text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800/60',
+  pro_payment: 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700',
+  pro_activation: 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700',
 };
 
 export function BroadcastHistoryPanel({

@@ -3,9 +3,11 @@ import {
   Bell,
   Building2,
   Cloud,
+  Crown,
   Database,
   History,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   MonitorPlay,
@@ -34,20 +36,31 @@ export type AppView =
   | 'history'
   | 'audio'
   | 'appearance'
-  | 'backup';
+  | 'backup'
+  | 'pro';
 
 export type DashboardSubView = 'status_quick' | 'jadwal' | 'studio';
 
 export interface SubMenuItem<T extends string = string> {
   id: T;
   label: string;
+  locked?: boolean;
 }
 
-export const DASHBOARD_SUB_MENUS: SubMenuItem<DashboardSubView>[] = [
-  { id: 'status_quick', label: 'Status & Bel Manual' },
-  { id: 'jadwal', label: 'Jadwal Pelajaran' },
-  { id: 'studio', label: 'Studio Siaran Langsung' },
-];
+export function getDashboardSubMenus(isProActive: boolean): SubMenuItem<DashboardSubView>[] {
+  return [
+    { id: 'status_quick', label: 'Status & Bel Manual' },
+    { id: 'jadwal', label: 'Jadwal Pelajaran' },
+    {
+      id: 'studio',
+      label: 'Studio Siaran Langsung',
+      locked: !isProActive,
+    },
+  ];
+}
+
+export const DASHBOARD_SUB_MENUS: SubMenuItem<DashboardSubView>[] =
+  getDashboardSubMenus(true);
 
 export const AUDIO_SUB_MENUS: SubMenuItem<AudioSubView>[] = [
   { id: 'karakter', label: 'Karakter Suara' },
@@ -85,6 +98,8 @@ export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSub
 interface SidebarProps {
   session: AuthSession;
   pendingSchoolsCount: number;
+  pendingProCount: number;
+  isProActive: boolean;
   showAuthorCredit: boolean;
   activeView: AppView;
   dashboardSubView: DashboardSubView;
@@ -111,6 +126,8 @@ interface SidebarProps {
 export function Sidebar({
   session,
   pendingSchoolsCount,
+  pendingProCount,
+  isProActive,
   showAuthorCredit,
   activeView,
   dashboardSubView,
@@ -136,6 +153,7 @@ export function Sidebar({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const isMasterAdmin = session.role === 'master_admin';
+  const dashboardSubMenus = getDashboardSubMenus(isProActive);
   const historySubMenus = getHistorySubMenus(isMasterAdmin);
   const backupSubMenus = getBackupSubMenus(isMasterAdmin);
 
@@ -144,6 +162,7 @@ export function Sidebar({
     label: string;
     icon: typeof LayoutDashboard;
     badgeCount?: number;
+    badgeText?: string;
     subItems?: SubMenuItem[];
     activeSub?: string;
     onSelectSub?: (id: string) => void;
@@ -154,6 +173,12 @@ export function Sidebar({
           label: 'Dashboard',
           icon: School,
           badgeCount: pendingSchoolsCount,
+        },
+        {
+          id: 'pro',
+          label: 'Mode Pro',
+          icon: Crown,
+          badgeCount: pendingProCount,
         },
         {
           id: 'history',
@@ -183,7 +208,7 @@ export function Sidebar({
           id: 'dashboard',
           label: 'Jadwal & Studio Siaran',
           icon: LayoutDashboard,
-          subItems: DASHBOARD_SUB_MENUS,
+          subItems: dashboardSubMenus,
           activeSub: dashboardSubView,
           onSelectSub: (id) => onSelectDashboardSub(id as DashboardSubView),
         },
@@ -215,6 +240,12 @@ export function Sidebar({
           subItems: backupSubMenus,
           activeSub: backupSubView,
           onSelectSub: (id) => onSelectBackupSub(id as BackupSubView),
+        },
+        {
+          id: 'pro',
+          label: 'Mode Pro',
+          icon: Crown,
+          badgeText: isProActive ? 'Aktif' : 'Reguler',
         },
       ];
 
@@ -329,9 +360,9 @@ export function Sidebar({
     <>
       <aside
         data-testid="app-sidebar"
-        className="w-full md:w-[252px] lg:w-[272px] shrink-0 md:h-full md:overflow-y-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between relative z-30"
+        className="w-full md:w-[252px] lg:w-[272px] shrink-0 md:h-full md:overflow-hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between relative z-30"
       >
-        <div className="px-3.5 py-2 md:p-4 lg:p-5 space-y-2 md:space-y-4">
+        <div className="px-3.5 py-2 md:p-4 lg:p-5 space-y-2 md:space-y-3 md:flex-1 md:min-h-0 md:flex md:flex-col">
           {/* Identity + Mobile Compact Top Controls */}
           <div className="flex items-center md:items-start justify-between gap-2.5">
             <div className="flex items-center md:items-start gap-2.5 md:gap-3 min-w-0 flex-1">
@@ -458,7 +489,7 @@ export function Sidebar({
           {/* Navigation Links (Fixed Horizontal Strip on HP + Vertical Tree on Tablet/Desktop) */}
           <nav
             aria-label="Menu Navigasi Utama"
-            className="flex md:flex-col gap-1 overflow-x-auto pb-0.5 md:pb-0"
+            className="flex md:flex-col gap-1 overflow-x-auto md:overflow-x-hidden md:overflow-y-auto md:flex-1 md:min-h-0 pb-0.5 md:pb-1"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -487,11 +518,21 @@ export function Sidebar({
                       <span className="truncate">{item.label}</span>
                     </span>
 
-                    {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                    {typeof item.badgeCount === 'number' && item.badgeCount > 0 ? (
                       <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700 dark:text-amber-300">
                         {item.badgeCount}
                       </span>
-                    )}
+                    ) : item.badgeText ? (
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wide ${
+                          isProActive
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {item.badgeText}
+                      </span>
+                    ) : null}
                   </button>
 
                   {active &&
@@ -505,14 +546,25 @@ export function Sidebar({
                             <button
                               key={sub.id}
                               type="button"
+                              data-testid={`sidebar-sub-${sub.id}`}
                               onClick={() => item.onSelectSub?.(sub.id)}
-                              className={`text-left rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                              className={`flex items-center justify-between gap-2 text-left rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                                 subActive
                                   ? 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 font-semibold'
                                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                               }`}
                             >
-                              {sub.label}
+                              <span className="truncate">{sub.label}</span>
+                              {sub.locked && (
+                                <Lock
+                                  className={`h-3 w-3 shrink-0 ${
+                                    subActive
+                                      ? 'text-white/90 dark:text-slate-900'
+                                      : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                  aria-label="Fitur Mode Pro Terkunci"
+                                />
+                              )}
                             </button>
                           );
                         })}
@@ -525,7 +577,7 @@ export function Sidebar({
         </div>
 
         {/* Tablet/Desktop Status, Sync, Logout & Conditional Author Credit Footer */}
-        <div className="hidden md:block p-4 border-t border-slate-200 dark:border-slate-800">
+        <div className="hidden md:block shrink-0 px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95">
           {renderStatusAndFooter(false)}
         </div>
       </aside>
@@ -599,11 +651,21 @@ export function Sidebar({
                         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span className="truncate">{item.label}</span>
                       </span>
-                      {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                      {typeof item.badgeCount === 'number' && item.badgeCount > 0 ? (
                         <span className="font-mono tabular-nums text-xs font-bold text-amber-700 dark:text-amber-300">
                           {item.badgeCount}
                         </span>
-                      )}
+                      ) : item.badgeText ? (
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wide ${
+                            isProActive
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {item.badgeText}
+                        </span>
+                      ) : null}
                     </button>
 
                     {item.subItems && item.subItems.length > 1 && item.onSelectSub && (
@@ -614,18 +676,29 @@ export function Sidebar({
                             <button
                               key={sub.id}
                               type="button"
+                              data-testid={`drawer-sub-${sub.id}`}
                               onClick={() => {
                                 onSelectView(item.id);
                                 item.onSelectSub?.(sub.id);
                                 setMobileDrawerOpen(false);
                               }}
-                              className={`text-left rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                              className={`flex items-center justify-between gap-2 text-left rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                                 subActive
                                   ? 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 font-semibold'
                                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
-                              {sub.label}
+                              <span className="truncate">{sub.label}</span>
+                              {sub.locked && (
+                                <Lock
+                                  className={`h-3 w-3 shrink-0 ${
+                                    subActive
+                                      ? 'text-white/90 dark:text-slate-900'
+                                      : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                  aria-label="Fitur Mode Pro Terkunci"
+                                />
+                              )}
                             </button>
                           );
                         })}

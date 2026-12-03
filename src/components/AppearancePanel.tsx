@@ -1,23 +1,28 @@
-import { Check, Palette, Sparkles, Type, UserCheck } from 'lucide-react';
+import { Check, Lock, Palette, Sparkles, Type, UserCheck } from 'lucide-react';
 import type { AppearanceSettings } from '../types/bell';
 import {
   BACKGROUND_ACCENT_PRESETS,
   FONT_PRESETS,
   THEME_PRESETS,
 } from '../utils/appearanceMeta';
+import { isFontLocked, isThemeLocked } from '../utils/proTierLogic';
 
 interface AppearancePanelProps {
   appearance: AppearanceSettings;
   isMasterAdmin: boolean;
+  isProActive: boolean;
   onUpdateAppearance: (next: AppearanceSettings) => void;
   onToggleAuthorCredit: (visible: boolean) => void;
+  onLockedFeature: (featureName: string) => void;
 }
 
 export function AppearancePanel({
   appearance,
   isMasterAdmin,
+  isProActive,
   onUpdateAppearance,
   onToggleAuthorCredit,
+  onLockedFeature,
 }: AppearancePanelProps) {
   return (
     <div className="space-y-6" data-testid="appearance-panel">
@@ -40,21 +45,28 @@ export function AppearancePanel({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {THEME_PRESETS.map((theme) => {
-            const selected = appearance.themeId === theme.id;
+            const locked = isThemeLocked(theme.id, isProActive);
+            const selected = !locked && appearance.themeId === theme.id;
             return (
               <button
                 key={theme.id}
                 type="button"
                 aria-pressed={selected}
                 data-testid={`theme-option-${theme.id}`}
-                onClick={() =>
+                onClick={() => {
+                  if (locked) {
+                    onLockedFeature(`Tema Warna: ${theme.label}`);
+                    return;
+                  }
                   onUpdateAppearance({
                     ...appearance,
                     themeId: theme.id,
-                  })
-                }
+                  });
+                }}
                 className={`rounded-xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  selected
+                  locked
+                    ? 'border-slate-200 dark:border-slate-800 bg-slate-100/75 dark:bg-slate-950/70 opacity-85 hover:border-amber-400 dark:hover:border-amber-600'
+                    : selected
                     ? 'border-blue-600 dark:border-sky-400 ring-2 ring-blue-600/20 dark:ring-sky-400/20 bg-blue-50/40 dark:bg-sky-950/30'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
@@ -70,7 +82,13 @@ export function AppearancePanel({
                       style={{ backgroundColor: theme.previewAccent }}
                     />
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {locked && (
+                      <Lock
+                        className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400"
+                        aria-label="Terkunci Mode Pro"
+                      />
+                    )}
                     {theme.isDark ? 'Mode Gelap' : 'Mode Terang'}
                   </span>
                 </div>
@@ -85,7 +103,7 @@ export function AppearancePanel({
                     )}
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    {theme.description}
+                    {locked ? 'Khusus Mode Pro · Klik untuk membuka' : theme.description}
                   </p>
                 </div>
               </button>
@@ -106,28 +124,36 @@ export function AppearancePanel({
               Pilihan Font Text & Tipografi
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Sesuaikan karakter huruf judul dan teks antarmuka aplikasi.
+              Klasik Akademik (Serif) menjadi pilihan default. Empat pilihan font modern tersedia pada Mode Pro.
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {FONT_PRESETS.map((font) => {
-            const selected = appearance.fontId === font.id;
+            const locked = isFontLocked(font.id, isProActive);
+            const selected = !locked && appearance.fontId === font.id;
+            const isDefaultSerif = font.id === 'playfair_lora';
             return (
               <button
                 key={font.id}
                 type="button"
                 aria-pressed={selected}
                 data-testid={`font-option-${font.id}`}
-                onClick={() =>
+                onClick={() => {
+                  if (locked) {
+                    onLockedFeature(`Pilihan Font: ${font.label}`);
+                    return;
+                  }
                   onUpdateAppearance({
                     ...appearance,
                     fontId: font.id,
-                  })
-                }
+                  });
+                }}
                 className={`rounded-xl border p-4 text-left transition-all cursor-pointer space-y-2.5 ${
-                  selected
+                  locked
+                    ? 'border-slate-200 dark:border-slate-800 bg-slate-100/75 dark:bg-slate-950/70 opacity-85 hover:border-amber-400 dark:hover:border-amber-600'
+                    : selected
                     ? 'border-blue-600 dark:border-sky-400 ring-2 ring-blue-600/20 dark:ring-sky-400/20 bg-blue-50/40 dark:bg-sky-950/30'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
@@ -139,15 +165,24 @@ export function AppearancePanel({
                   >
                     {font.label}
                   </span>
-                  {selected && (
+                  {locked ? (
+                    <Lock
+                      className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0"
+                      aria-label="Terkunci Mode Pro"
+                    />
+                  ) : selected ? (
                     <Check className="h-4 w-4 text-blue-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                  )}
+                  ) : null}
                 </div>
                 <p
                   className="text-xs text-slate-600 dark:text-slate-400"
                   style={{ fontFamily: font.sansFamily }}
                 >
-                  {font.description}
+                  {isDefaultSerif
+                    ? `Default Aplikasi · ${font.description}`
+                    : locked
+                    ? 'Khusus Mode Pro · Klik untuk membuka'
+                    : font.description}
                 </p>
                 <div
                   className="pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300"

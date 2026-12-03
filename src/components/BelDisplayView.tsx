@@ -8,6 +8,7 @@ import {
   Coffee,
   DoorOpen,
   Languages,
+  Lock,
   LogOut,
   Maximize2,
   Minimize2,
@@ -34,6 +35,7 @@ import {
   SCHEDULE_PROFILE_META,
   VOICE_CHARACTER_META,
 } from '../utils/categoryMeta';
+import { isQuickTriggerLocked } from '../utils/proTierLogic';
 import {
   formatClock24,
   formatCountdown,
@@ -50,6 +52,7 @@ interface BelDisplayViewProps {
   activeProfile: ScheduleProfileId;
   masterEnabled: boolean;
   bellSoundMuted?: boolean;
+  isProActive: boolean;
   backgroundKeepaliveActive: boolean;
   isOnline: boolean;
   isFullscreen: boolean;
@@ -63,6 +66,7 @@ interface BelDisplayViewProps {
   onExitDisplay: () => void;
   onStopAudio: () => void;
   onTriggerQuick: (request: PlaybackRequest) => void;
+  onLockedFeature: (featureName: string) => void;
 }
 
 function getPipelineSteps(
@@ -149,6 +153,7 @@ export function BelDisplayView({
   activeProfile,
   masterEnabled,
   bellSoundMuted = false,
+  isProActive,
   backgroundKeepaliveActive,
   isOnline,
   isFullscreen,
@@ -162,6 +167,7 @@ export function BelDisplayView({
   onExitDisplay,
   onStopAudio,
   onTriggerQuick,
+  onLockedFeature,
 }: BelDisplayViewProps) {
   const isPlaying = playbackStage !== 'idle';
   const pipelineSteps = getPipelineSteps(
@@ -553,30 +559,49 @@ export function BelDisplayView({
               {QUICK_TRIGGER_PRESETS.map((preset) => {
                 const Icon = getQuickIcon(preset.id);
                 const isEmergency = preset.category === 'darurat';
+                const locked = isQuickTriggerLocked(preset.id, isProActive);
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (locked) {
+                        onLockedFeature(`Bel Manual: ${preset.label}`);
+                        return;
+                      }
                       onTriggerQuick({
                         title: preset.label,
                         source: 'manual',
                         textId: preset.textId,
                         textEn: preset.textEn,
-                      })
-                    }
+                      });
+                    }}
                     className={`rounded-xl border p-3 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 last:col-span-2 sm:last:col-span-1 ${
-                      isEmergency
+                      locked
+                        ? 'border-white/10 bg-white/[0.02] text-slate-400 opacity-80 hover:border-amber-400/50'
+                        : isEmergency
                         ? 'border-red-500/40 bg-red-500/15 text-red-100 hover:bg-red-500/25'
                         : 'border-white/10 bg-white/[0.04] text-slate-100 hover:bg-white/[0.09] hover:border-sky-400/40'
                     }`}
                   >
-                    <Icon
-                      className={`h-4 w-4 ${
-                        isEmergency ? 'text-red-400' : 'text-sky-400'
-                      }`}
-                      aria-hidden="true"
-                    />
+                    <div className="flex items-center justify-between gap-1.5">
+                      <Icon
+                        className={`h-4 w-4 ${
+                          locked
+                            ? 'text-slate-400'
+                            : isEmergency
+                            ? 'text-red-400'
+                            : 'text-sky-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {locked && (
+                        <Lock
+                          className="h-3.5 w-3.5 text-amber-400"
+                          aria-label="Fitur Mode Pro Terkunci"
+                        />
+                      )}
+                    </div>
                     <span className="text-xs font-bold leading-snug">
                       {preset.label}
                     </span>

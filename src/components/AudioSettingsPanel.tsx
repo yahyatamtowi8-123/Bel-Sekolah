@@ -3,7 +3,9 @@ import {
   Activity,
   BellOff,
   BellRing,
+  Crown,
   Languages,
+  Lock,
   Music,
   Play,
   Radio,
@@ -32,7 +34,14 @@ import {
   VOICE_CHARACTER_META,
 } from '../utils/categoryMeta';
 import {
-  buildPlaybackSteps,
+  isAdvancePingCustomLocked,
+  isBilingualLanguageLocked,
+  isIdVoiceSelectionLocked,
+  isOpeningMp3Locked,
+  isSpeechEnergyLocked,
+  isVoiceCharacterLocked,
+} from '../utils/proTierLogic';
+import {
   formatPreBellAnnouncement,
   isEnglishVoiceLang,
   isIndonesianVoiceLang,
@@ -52,7 +61,9 @@ export type AudioSubView =
 interface AudioSettingsPanelProps {
   activeSubMenu: AudioSubView;
   settings: AudioSettings;
+  isProActive: boolean;
   onUpdateSettings: (next: AudioSettings) => void;
+  onLockedFeature: (featureName: string) => void;
   onPreviewChime: (
     preset: ChimePresetId,
     customDataUrl: string | null,
@@ -107,7 +118,9 @@ const ENERGY_LEVELS: SpeechEnergyLevel[] = ['normal', 'bertenaga', 'ekspresif'];
 export function AudioSettingsPanel({
   activeSubMenu,
   settings,
+  isProActive,
   onUpdateSettings,
+  onLockedFeature,
   onPreviewChime,
   onTestFullSequence,
 }: AudioSettingsPanelProps) {
@@ -212,6 +225,10 @@ export function AudioSettingsPanel({
   };
 
   const handleSelectCharacter = (presetId: VoiceCharacterPresetId) => {
+    if (isVoiceCharacterLocked(presetId, isProActive)) {
+      onLockedFeature(`Karakter Suara: ${VOICE_CHARACTER_META[presetId].label}`);
+      return;
+    }
     const meta = VOICE_CHARACTER_META[presetId];
     if (presetId === 'kustom') {
       onUpdateSettings({
@@ -229,8 +246,8 @@ export function AudioSettingsPanel({
     });
   };
 
-  const activeCharacter = settings.voiceCharacter ?? 'energik_pagi';
-  const activeEnergy = settings.speechEnergy ?? 'bertenaga';
+  const activeCharacter = settings.voiceCharacter ?? 'natural_netral';
+  const activeEnergy = settings.speechEnergy ?? 'normal';
 
   return (
     <div className="space-y-6">
@@ -375,17 +392,21 @@ export function AudioSettingsPanel({
         >
           {VOICE_CHARACTER_ORDER.map((presetId) => {
             const meta = VOICE_CHARACTER_META[presetId];
-            const selected = activeCharacter === presetId;
+            const locked = isVoiceCharacterLocked(presetId, isProActive);
+            const selected = !locked && activeCharacter === presetId;
             return (
               <button
                 key={presetId}
                 type="button"
+                data-testid={`voice-char-${presetId}`}
                 aria-pressed={selected}
                 onClick={() => handleSelectCharacter(presetId)}
                 className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                   presetId === 'kustom' ? 'sm:col-span-2 lg:col-span-3' : ''
                 } ${
-                  selected
+                  locked
+                    ? 'border-slate-200 dark:border-slate-800 bg-slate-100/75 dark:bg-slate-950/70 opacity-85 hover:border-amber-400 dark:hover:border-amber-600'
+                    : selected
                     ? 'border-blue-600 dark:border-sky-400 bg-blue-50/70 dark:bg-sky-950/40'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/50 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
@@ -394,18 +415,29 @@ export function AudioSettingsPanel({
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className={`text-sm font-bold ${
-                        selected ? 'text-blue-900 dark:text-sky-300' : 'text-slate-900 dark:text-white'
+                        locked
+                          ? 'text-slate-700 dark:text-slate-300'
+                          : selected
+                          ? 'text-blue-900 dark:text-sky-300'
+                          : 'text-slate-900 dark:text-white'
                       }`}
                     >
                       {meta.label}
                     </span>
-                    {selected && (
+                    {locked ? (
+                      <Lock
+                        className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+                        aria-label="Terkunci Mode Pro"
+                      />
+                    ) : selected ? (
                       <span className="text-[11px] font-semibold text-blue-700 dark:text-sky-400 whitespace-nowrap">
                         Terpilih
                       </span>
-                    )}
+                    ) : null}
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{meta.tagline}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                    {locked ? 'Khusus Mode Pro · Klik untuk membuka' : meta.tagline}
+                  </p>
                 </div>
 
                 {presetId !== 'kustom' && (
@@ -428,31 +460,47 @@ export function AudioSettingsPanel({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             {ENERGY_LEVELS.map((lvl) => {
               const info = SPEECH_ENERGY_META[lvl];
-              const isSelected = activeEnergy === lvl;
+              const locked = isSpeechEnergyLocked(lvl, isProActive);
+              const isSelected = !locked && activeEnergy === lvl;
               return (
                 <button
                   key={lvl}
                   type="button"
+                  data-testid={`speech-energy-${lvl}`}
                   aria-pressed={isSelected}
-                  onClick={() =>
+                  onClick={() => {
+                    if (locked) {
+                      onLockedFeature(`Tekanan Intonasi: ${info.label}`);
+                      return;
+                    }
                     onUpdateSettings({
                       ...settings,
                       speechEnergy: lvl,
-                    })
-                  }
+                    });
+                  }}
                   className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
-                    isSelected
+                    locked
+                      ? 'border-slate-200 dark:border-slate-800 bg-slate-100/75 dark:bg-slate-950/70 text-slate-600 dark:text-slate-400 opacity-85 hover:border-amber-400 dark:hover:border-amber-600'
+                      : isSelected
                       ? 'border-blue-600 dark:border-sky-400 bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950'
                       : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <div className="text-xs font-bold">{info.label}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">{info.label}</span>
+                    {locked && (
+                      <Lock
+                        className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+                        aria-label="Terkunci Mode Pro"
+                      />
+                    )}
+                  </div>
                   <div
                     className={`text-[11px] mt-0.5 ${
                       isSelected ? 'text-blue-100 dark:text-slate-900/80' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    {info.description}
+                    {locked ? 'Khusus Mode Pro · Klik untuk membuka' : info.description}
                   </div>
                 </button>
               );
@@ -523,19 +571,35 @@ export function AudioSettingsPanel({
               <select
                 id="opening-chime-select"
                 value={settings.openingChime}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextChime = e.target.value as ChimePresetId;
+                  if (
+                    !isProActive &&
+                    (nextChime === 'custom' || nextChime === 'custom_notes')
+                  ) {
+                    onLockedFeature('Nada Bel Pembuka Kustom (Mode Pro)');
+                    return;
+                  }
                   onUpdateSettings({
                     ...settings,
-                    openingChime: e.target.value as ChimePresetId,
-                  })
-                }
+                    openingChime: nextChime,
+                  });
+                }}
                 className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               >
-                {CHIME_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {CHIME_PRESET_LABELS[opt]}
-                  </option>
-                ))}
+                {CHIME_OPTIONS.map((opt) => {
+                  const isProChime = opt === 'custom' || opt === 'custom_notes';
+                  return (
+                    <option
+                      key={opt}
+                      value={opt}
+                      disabled={!isProActive && isProChime}
+                    >
+                      {CHIME_PRESET_LABELS[opt]}
+                      {!isProActive && isProChime ? ' [Mode Pro]' : ''}
+                    </option>
+                  );
+                })}
               </select>
               <button
                 type="button"
@@ -557,16 +621,28 @@ export function AudioSettingsPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Unggah MP3 Pembuka
-                <input
-                  type="file"
-                  accept="audio/*"
-                  onChange={(e) => handleAudioUpload('opening', e)}
-                  className="sr-only"
-                />
-              </label>
+              {isOpeningMp3Locked(isProActive) ? (
+                <button
+                  type="button"
+                  data-testid="locked-upload-opening-mp3-btn"
+                  onClick={() => onLockedFeature('Unggah MP3 Pembuka')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Unggah MP3 Pembuka (Mode Pro)
+                </button>
+              ) : (
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  Unggah MP3 Pembuka
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={(e) => handleAudioUpload('opening', e)}
+                    className="sr-only"
+                  />
+                </label>
+              )}
 
               {settings.customOpeningAudioName && (
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
@@ -721,7 +797,9 @@ export function AudioSettingsPanel({
 
         <CustomChimeEditor
           settings={settings}
+          isProActive={isProActive}
           onUpdateSettings={onUpdateSettings}
+          onLockedFeature={onLockedFeature}
           onPreviewChime={onPreviewChime}
         />
       </section>
@@ -760,24 +838,48 @@ export function AudioSettingsPanel({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="flex flex-col justify-between">
-            <label
-              htmlFor="language-mode-select"
-              className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-            >
-              Mode Bahasa Pengumuman
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="language-mode-select"
+                className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+              >
+                Mode Bahasa Pengumuman
+              </label>
+              {!isProActive && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onLockedFeature('Mode Bahasa Pengumuman: Dwibahasa (Indonesia - Inggris)')
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  Dwibahasa (Mode Pro)
+                </button>
+              )}
+            </div>
             <select
               id="language-mode-select"
+              data-testid="language-mode-select"
               value={settings.languageMode}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextMode = e.target.value as LanguageMode;
+                if (isBilingualLanguageLocked(nextMode, isProActive)) {
+                  onLockedFeature(
+                    'Mode Bahasa Pengumuman: Dwibahasa (Indonesia - Inggris)'
+                  );
+                  return;
+                }
                 onUpdateSettings({
                   ...settings,
-                  languageMode: e.target.value as LanguageMode,
-                })
-              }
+                  languageMode: nextMode,
+                });
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
             >
-              <option value="bilingual">Dwibahasa (Indonesia → Inggris)</option>
+              <option value="bilingual" disabled={!isProActive}>
+                Dwibahasa (Indonesia → Inggris){!isProActive ? ' [Mode Pro]' : ''}
+              </option>
               <option value="id_only">Bahasa Indonesia Saja</option>
               <option value="en_only">Bahasa Inggris Saja</option>
             </select>
@@ -808,27 +910,51 @@ export function AudioSettingsPanel({
           </div>
 
           <div className="flex flex-col justify-between">
-            <label
-              htmlFor="voice-id-select"
-              className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-            >
-              Voice Perangkat — Bahasa Indonesia (id-ID)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="voice-id-select"
+                className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+              >
+                Voice Perangkat — Bahasa Indonesia (id-ID)
+              </label>
+              {isIdVoiceSelectionLocked(isProActive) && (
+                <button
+                  type="button"
+                  data-testid="locked-voice-id-btn"
+                  onClick={() =>
+                    onLockedFeature('Voice Perangkat — Bahasa Indonesia (id-ID)')
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  Default Saja (Mode Pro)
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <select
                 id="voice-id-select"
                 data-testid="voice-id-select"
-                value={settings.preferredVoiceIdUri}
-                onChange={(e) =>
+                disabled={isIdVoiceSelectionLocked(isProActive)}
+                value={
+                  isIdVoiceSelectionLocked(isProActive)
+                    ? ''
+                    : settings.preferredVoiceIdUri
+                }
+                onChange={(e) => {
+                  if (isIdVoiceSelectionLocked(isProActive)) {
+                    onLockedFeature('Voice Perangkat — Bahasa Indonesia (id-ID)');
+                    return;
+                  }
                   onUpdateSettings({
                     ...settings,
                     preferredVoiceIdUri: e.target.value,
-                  })
-                }
-                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                  });
+                }}
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed"
               >
                 <option value="">
-                  Otomatis ({idVoices.length} voice id-ID · total {voices.length} perangkat)
+                  Otomatis / Default ({idVoices.length} voice id-ID · total {voices.length} perangkat)
                 </option>
                 {hasSyncedIdFallback && (
                   <option value={settings.preferredVoiceIdUri}>
@@ -942,7 +1068,12 @@ export function AudioSettingsPanel({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              <label htmlFor="speech-rate-range">Kecepatan Bicara (Rate)</label>
+              <label htmlFor="speech-rate-range" className="inline-flex items-center gap-1">
+                <span>Kecepatan Bicara (Rate)</span>
+                {!isProActive && (
+                  <Lock className="h-3 w-3 text-amber-600 dark:text-amber-400" aria-label="Kustom Terkunci Mode Pro" />
+                )}
+              </label>
               <span className="font-mono tabular-nums text-blue-700 dark:text-sky-400">
                 {settings.speechRate.toFixed(2)}x
               </span>
@@ -950,24 +1081,34 @@ export function AudioSettingsPanel({
             <input
               id="speech-rate-range"
               type="range"
+              disabled={!isProActive}
               min={0.6}
               max={1.4}
               step={0.02}
               value={settings.speechRate}
-              onChange={(e) =>
+              onChange={(e) => {
+                if (!isProActive) {
+                  onLockedFeature('Pengaturan Manual Kustom (Rate)');
+                  return;
+                }
                 onUpdateSettings({
                   ...settings,
                   voiceCharacter: 'kustom',
                   speechRate: Number(e.target.value),
-                })
-              }
-              className="w-full accent-blue-700 dark:accent-sky-400"
+                });
+              }}
+              className="w-full accent-blue-700 dark:accent-sky-400 disabled:opacity-45"
             />
           </div>
 
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              <label htmlFor="speech-pitch-range">Tinggi Nada (Pitch)</label>
+              <label htmlFor="speech-pitch-range" className="inline-flex items-center gap-1">
+                <span>Tinggi Nada (Pitch)</span>
+                {!isProActive && (
+                  <Lock className="h-3 w-3 text-amber-600 dark:text-amber-400" aria-label="Kustom Terkunci Mode Pro" />
+                )}
+              </label>
               <span className="font-mono tabular-nums text-blue-700 dark:text-sky-400">
                 {settings.speechPitch.toFixed(2)}
               </span>
@@ -975,18 +1116,23 @@ export function AudioSettingsPanel({
             <input
               id="speech-pitch-range"
               type="range"
+              disabled={!isProActive}
               min={0.7}
               max={1.35}
               step={0.02}
               value={settings.speechPitch}
-              onChange={(e) =>
+              onChange={(e) => {
+                if (!isProActive) {
+                  onLockedFeature('Pengaturan Manual Kustom (Pitch)');
+                  return;
+                }
                 onUpdateSettings({
                   ...settings,
                   voiceCharacter: 'kustom',
                   speechPitch: Number(e.target.value),
-                })
-              }
-              className="w-full accent-blue-700 dark:accent-sky-400"
+                });
+              }}
+              className="w-full accent-blue-700 dark:accent-sky-400 disabled:opacity-45"
             />
           </div>
 
@@ -1216,12 +1362,31 @@ export function AudioSettingsPanel({
 
             {/* Quick Sound Audition Row */}
             <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Pilihan Sound Khusus Pra-Bel (Klik untuk Pilih &amp; Dengar):
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Pilihan Sound Khusus Pra-Bel (Klik untuk Pilih &amp; Dengar):
+                </span>
+                {isAdvancePingCustomLocked(isProActive) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLockedFeature('Variasi Sound Pengingat Pra-Bel (Advance Ping)')
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    <Crown className="h-3 w-3" aria-hidden="true" />
+                    Suara Default Saja (Mode Pro)
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {PRE_BELL_CHIME_PRESETS.map((preset) => {
-                  const activePreset = (settings.preBellChime || 'pre_bell_ping') === preset;
+                  const locked =
+                    isAdvancePingCustomLocked(isProActive) &&
+                    preset !== 'pre_bell_ping';
+                  const activePreset =
+                    (settings.preBellChime || 'pre_bell_ping') === preset &&
+                    !locked;
                   const vol =
                     typeof settings.preBellVolume === 'number'
                       ? settings.preBellVolume
@@ -1233,6 +1398,12 @@ export function AudioSettingsPanel({
                       disabled={!settings.preBellEnabled}
                       data-testid={`prebell-sound-chip-${preset}`}
                       onClick={() => {
+                        if (locked) {
+                          onLockedFeature(
+                            `Sound Pra-Bel: ${CHIME_PRESET_LABELS[preset]}`
+                          );
+                          return;
+                        }
                         onUpdateSettings({
                           ...settings,
                           preBellChime: preset,
@@ -1240,12 +1411,21 @@ export function AudioSettingsPanel({
                         onPreviewChime(preset, null, undefined, vol);
                       }}
                       className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 ${
-                        activePreset
+                        locked
+                          ? 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 opacity-85 hover:border-amber-400'
+                          : activePreset
                           ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/60 text-blue-800 dark:text-sky-300'
                           : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50/70 dark:hover:bg-sky-950/40'
                       }`}
                     >
-                      <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      {locked ? (
+                        <Lock
+                          className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0"
+                          aria-label="Terkunci Mode Pro"
+                        />
+                      ) : (
+                        <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      )}
                       <span>{CHIME_PRESET_LABELS[preset].replace('Pra-Bel ', '').split(' (')[0]}</span>
                     </button>
                   );
@@ -1255,25 +1435,44 @@ export function AudioSettingsPanel({
 
             {/* Full Pre-Bell Sound Selector & Custom MP3 Upload */}
             <div className="space-y-2">
-              <label
-                htmlFor="pre-bell-chime-select"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                Semua Pilihan Sound Pra-Bel
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="pre-bell-chime-select"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Semua Pilihan Sound Pra-Bel
+                </label>
+                {isAdvancePingCustomLocked(isProActive) && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Default Ping Saja
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <select
                   id="pre-bell-chime-select"
                   data-testid="pre-bell-chime-select"
-                  disabled={!settings.preBellEnabled}
-                  value={settings.preBellChime || 'pre_bell_ping'}
-                  onChange={(e) =>
+                  disabled={
+                    !settings.preBellEnabled ||
+                    isAdvancePingCustomLocked(isProActive)
+                  }
+                  value={
+                    isAdvancePingCustomLocked(isProActive)
+                      ? 'pre_bell_ping'
+                      : settings.preBellChime || 'pre_bell_ping'
+                  }
+                  onChange={(e) => {
+                    if (isAdvancePingCustomLocked(isProActive)) {
+                      onLockedFeature('Pilihan Sound Pra-Bel Kustom');
+                      return;
+                    }
                     onUpdateSettings({
                       ...settings,
                       preBellChime: e.target.value as ChimePresetId,
-                    })
-                  }
-                  className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                    });
+                  }}
+                  className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <optgroup label="Sound Khusus Pra-Bel (Lembut &amp; Persiapan)">
                     {PRE_BELL_CHIME_PRESETS.map((opt) => (
@@ -1293,17 +1492,31 @@ export function AudioSettingsPanel({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  Unggah Sound Pra-Bel (MP3/WAV)
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    onChange={(e) => handleAudioUpload('pre_bell', e)}
-                    className="sr-only"
-                  />
-                </label>
-                {settings.customPreBellAudioName && (
+                {isAdvancePingCustomLocked(isProActive) ? (
+                  <button
+                    type="button"
+                    data-testid="locked-upload-prebell-mp3-btn"
+                    onClick={() =>
+                      onLockedFeature('Unggah Sound Pra-Bel Kustom (MP3/WAV)')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    Unggah Sound Pra-Bel (Mode Pro)
+                  </button>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    Unggah Sound Pra-Bel (MP3/WAV)
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      onChange={(e) => handleAudioUpload('pre_bell', e)}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
+                {settings.customPreBellAudioName && isProActive && (
                   <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
                     <span className="truncate max-w-40 font-medium">
                       {settings.customPreBellAudioName}
@@ -1368,22 +1581,39 @@ export function AudioSettingsPanel({
 
             {/* Optional Spoken Reminder on Pre-Bell */}
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  data-testid="pre-bell-speak-toggle"
-                  disabled={!settings.preBellEnabled}
-                  checked={Boolean(settings.preBellSpeakEnabled)}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      preBellSpeakEnabled: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600"
-                />
-                <span>Sertakan Pengumuman Suara Singkat Setelah Sound Pra-Bel</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="pre-bell-speak-toggle"
+                    disabled={
+                      !settings.preBellEnabled ||
+                      isAdvancePingCustomLocked(isProActive)
+                    }
+                    checked={
+                      isProActive && Boolean(settings.preBellSpeakEnabled)
+                    }
+                    onChange={(e) => {
+                      if (isAdvancePingCustomLocked(isProActive)) {
+                        onLockedFeature('Pengumuman Suara Pengingat Pra-Bel');
+                        return;
+                      }
+                      onUpdateSettings({
+                        ...settings,
+                        preBellSpeakEnabled: e.target.checked,
+                      });
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600 disabled:opacity-50"
+                  />
+                  <span>Sertakan Pengumuman Suara Singkat Setelah Sound Pra-Bel</span>
+                </label>
+                {isAdvancePingCustomLocked(isProActive) && (
+                  <Lock
+                    className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+                    aria-label="Terkunci Mode Pro"
+                  />
+                )}
+              </div>
 
               {settings.preBellSpeakEnabled && (
                 <div className="space-y-2 pt-1">

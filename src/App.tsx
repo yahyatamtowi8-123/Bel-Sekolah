@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BellOff, Maximize2, Radio, Square, VolumeX, WifiOff } from 'lucide-react';
+import { BellOff, Lock, Maximize2, Radio, Square, VolumeX, WifiOff } from 'lucide-react';
 import {
   DEFAULT_AUDIO_SETTINGS,
   DEFAULT_SCHOOL_IDENTITY,
@@ -19,6 +19,7 @@ import type {
   DayKey,
   PlaybackRequest,
   PlaybackStage,
+  ProPaymentMethodId,
   ProfileSchedulesMap,
   ScheduleItem,
   ScheduleProfileId,
@@ -48,9 +49,20 @@ import {
   pushToAppsScript,
   registerSchoolToAppsScript,
   saveSchoolWorkspaceToAppsScript,
+  submitProPaymentToAppsScript,
+  updateSchoolProStatusInAppsScript,
   updateSchoolStatusInAppsScript,
 } from './utils/appsScriptSync';
 import { isMasterAdminEmail, normalizeUsernameSlug } from './utils/authLogic';
+import {
+  computeProExpiryIso,
+  isAccountProActive,
+  resolveAccountProStatus,
+  resolveEffectiveAppearance,
+  resolveEffectiveAudioSettings,
+  resolveEffectiveProfile,
+  type AllowedProofMime,
+} from './utils/proTierLogic';
 import {
   consumeGoogleRedirectResult,
   deleteSchoolAccountFromFirestore,
@@ -140,15 +152,17 @@ import { CopyScheduleModal } from './components/CopyScheduleModal';
 import { CustomPagingPanel } from './components/CustomPagingPanel';
 import { LoginScreen } from './components/LoginScreen';
 import { OpeningSplash } from './components/OpeningSplash';
+import { ProModePanel } from './components/ProModePanel';
+import { ProUpgradeModal } from './components/ProUpgradeModal';
 import { QuickTriggersPanel } from './components/QuickTriggersPanel';
 import { ScheduleFormModal } from './components/ScheduleFormModal';
 import { ScheduleManager } from './components/ScheduleManager';
 import { SchoolManagementPanel } from './components/SchoolManagementPanel';
 import {
   AUDIO_SUB_MENUS,
-  DASHBOARD_SUB_MENUS,
   Sidebar,
   getBackupSubMenus,
+  getDashboardSubMenus,
   getHistorySubMenus,
   type AppView,
   type DashboardSubView,
@@ -204,6 +218,7 @@ function mergeSchoolAccounts(
       const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
       const remoteTime = Date.parse(rem.updatedAt || rem.createdAt || '') || 0;
       if (remoteTime >= existingTime || (existing.status === 'pending' && rem.status !== 'pending')) {
+        const proExplicitlyCleared = rem.proStatus === 'none';
         byKey.set(existingKey, {
           ...existing,
           ...rem,
@@ -211,6 +226,24 @@ function mergeSchoolAccounts(
           npsn: rem.npsn && rem.npsn !== '00000000' ? rem.npsn : existing.npsn,
           email: rem.email || existing.email,
           phone: rem.phone || existing.phone,
+          proStatus: rem.proStatus ?? existing.proStatus,
+          proActivatedAt: proExplicitlyCleared
+            ? rem.proActivatedAt
+            : rem.proActivatedAt ?? existing.proActivatedAt,
+          proExpiresAt: proExplicitlyCleared
+            ? rem.proExpiresAt
+            : rem.proExpiresAt ?? existing.proExpiresAt,
+          proRequestedAt: rem.proRequestedAt ?? existing.proRequestedAt,
+          proPaymentMethod: rem.proPaymentMethod ?? existing.proPaymentMethod,
+          proPaymentNote: rem.proPaymentNote ?? existing.proPaymentNote,
+          proPaymentProofDataUrl:
+            rem.proPaymentProofDataUrl ?? existing.proPaymentProofDataUrl,
+          proPaymentProofName:
+            rem.proPaymentProofName ?? existing.proPaymentProofName,
+          proPaymentProofMime:
+            rem.proPaymentProofMime ?? existing.proPaymentProofMime,
+          proPaymentProofSizeBytes:
+            rem.proPaymentProofSizeBytes ?? existing.proPaymentProofSizeBytes,
         });
       }
     }
@@ -338,6 +371,7 @@ export default function App() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [lockedFeatureModal, setLockedFeatureModal] = useState<string | null>(null);
 
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => ({
@@ -356,8 +390,6 @@ export default function App() {
 
   const lastTriggeredRef = useRef<string>('');
   const lastPreBellRef = useRef<string>('');
-  const settingsRef = useRef<AudioSettings>(audioSettings);
-  settingsRef.current = audioSettings;
   const suppressCloudPushRef = useRef<boolean>(false);
   const cloudHydratedRef = useRef<boolean>(false);
   const hydratedScopeRef = useRef<string>(initialScope);
@@ -370,18 +402,51 @@ export default function App() {
   const scopeKey = getScopeKey(authSession);
   const isMasterAdmin = authSession?.role === 'master_admin';
 
+  const currentSchoolAccount = useMemo(() => {
+    if (!authSession || authSession.role !== 'school_admin') return null;
+    const identSlug = normalizeUsernameSlug(authSession.username);
+    return (
+      schoolAccounts.find(
+        (acc) =>
+          acc.id === authSession.schoolId ||
+          acc.id === authSession.userId ||
+          (identSlug && normalizeUsernameSlug(acc.username) === identSlug)
+      ) ?? null
+    );
+  }, [authSession, schoolAccounts]);
+
+  const nowMs = now.getTime();
+  const isProActive =
+    isMasterAdmin || isAccountProActive(currentSchoolAccount, nowMs);
+
+  const effectiveProfile = useMemo(
+    () => resolveEffectiveProfile(activeProfile, isProActive),
+    [activeProfile, isProActive]
+  );
+  const effectiveAppearance = useMemo(
+    () => resolveEffectiveAppearance(appearance, isProActive),
+    [appearance, isProActive]
+  );
+  const effectiveAudioSettings = useMemo(
+    () => resolveEffectiveAudioSettings(audioSettings, isProActive),
+    [audioSettings, isProActive]
+  );
+
+  const settingsRef = useRef<AudioSettings>(effectiveAudioSettings);
+  settingsRef.current = effectiveAudioSettings;
+
   const editableProfileKey: Exclude<ScheduleProfileId, 'libur'> =
-    activeProfile === 'libur' ? 'reguler' : activeProfile;
+    effectiveProfile === 'libur' ? 'reguler' : effectiveProfile;
   const activeSchedules: WeeklySchedule = profileSchedules[editableProfileKey];
 
-  const themeMeta = getThemeMeta(appearance.themeId);
-  const fontMeta = getFontMeta(appearance.fontId);
+  const themeMeta = getThemeMeta(effectiveAppearance.themeId);
+  const fontMeta = getFontMeta(effectiveAppearance.fontId);
 
   const backgroundKeepaliveActive =
     Boolean(authSession) &&
     audioUnlocked &&
     masterEnabled &&
-    (audioSettings.backgroundKeepaliveEnabled ?? true);
+    (effectiveAudioSettings.backgroundKeepaliveEnabled ?? true);
 
   // Automatic Browser Audio Activation (no manual click/banner needed)
   useEffect(() => {
@@ -397,10 +462,10 @@ export default function App() {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     root.classList.toggle('dark', themeMeta.isDark);
-    root.dataset.theme = appearance.themeId;
+    root.dataset.theme = effectiveAppearance.themeId;
     root.style.setProperty('--app-font-display', fontMeta.displayFamily);
     root.style.setProperty('--app-font-sans', fontMeta.sansFamily);
-  }, [appearance.themeId, themeMeta.isDark, fontMeta.displayFamily, fontMeta.sansFamily]);
+  }, [effectiveAppearance.themeId, themeMeta.isDark, fontMeta.displayFamily, fontMeta.sansFamily]);
 
   // Sync browser Fullscreen state
   useEffect(() => {
@@ -698,6 +763,41 @@ export default function App() {
     };
   }, [isOnline, bootAppsScriptUrl, authSession?.role, authSession?.schoolId]);
 
+  // Periodically refresh School Admin's Pro subscription status from Firestore Lookup + Apps Script
+  useEffect(() => {
+    if (
+      !isOnline ||
+      !authSession ||
+      authSession.role !== 'school_admin' ||
+      !authSession.username
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncSchoolProLookup = async () => {
+      try {
+        const fsLookup = await fetchSchoolAuthLookupFromFirestore(
+          authSession.username
+        ).catch(() => null);
+        if (!cancelled && fsLookup) {
+          setSchoolAccounts((prev) => mergeSchoolAccounts(prev, [fsLookup]));
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
+    };
+
+    void syncSchoolProLookup();
+    const intervalId = window.setInterval(() => {
+      void syncSchoolProLookup();
+    }, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [isOnline, authSession?.role, authSession?.username]);
+
   // Firebase Auth & Master Admin Workspace Sync Listener
   useEffect(() => {
     let unsubWorkspace: (() => void) | null = null;
@@ -913,7 +1013,7 @@ export default function App() {
     }
     const timer = window.setTimeout(() => {
       for (const acc of schoolAccounts) {
-        const sig = `${acc.username}|${acc.status}|${acc.passwordHash}|${acc.email}|${acc.schoolName}|${acc.updatedAt}`;
+        const sig = `${acc.username}|${acc.status}|${acc.passwordHash}|${acc.email}|${acc.schoolName}|${acc.proStatus ?? ''}|${acc.proActivatedAt ?? ''}|${acc.proExpiresAt ?? ''}|${acc.proRequestedAt ?? ''}|${Boolean(acc.proPaymentProofDataUrl)}|${acc.updatedAt}`;
         if (syncedSchoolSigsRef.current.get(acc.id) === sig) continue;
         syncedSchoolSigsRef.current.set(acc.id, sig);
         void pushSchoolAccountToFirestore(acc).catch(() => {
@@ -1390,6 +1490,14 @@ export default function App() {
           mergedActs = mergeSchoolActivities(mergedActs, actRes.activities);
         }
       }
+      if (isOnline && authSession?.role === 'school_admin' && authSession.username) {
+        const fsSelf = await fetchSchoolAuthLookupFromFirestore(
+          authSession.username
+        ).catch(() => null);
+        if (fsSelf) {
+          merged = mergeSchoolAccounts(merged, [fsSelf]);
+        }
+      }
       setSchoolAccounts(merged);
       setSchoolActivities(mergedActs);
       if (firebaseUid && isMasterAdmin && merged.length > 0) {
@@ -1450,6 +1558,169 @@ export default function App() {
     [schoolAccounts, firebaseUid, isMasterAdmin]
   );
 
+  const handleSubmitProPaymentProof = useCallback(
+    async (payload: {
+      methodId: ProPaymentMethodId;
+      methodTitle: string;
+      note: string;
+      proofDataUrl: string;
+      proofName: string;
+      proofMime: AllowedProofMime;
+      proofSizeBytes: number;
+    }) => {
+      if (!authSession || authSession.role !== 'school_admin') return;
+      const nowIso = new Date().toISOString();
+      const targetId = authSession.schoolId || authSession.userId;
+      const identSlug = normalizeUsernameSlug(authSession.username);
+
+      setSchoolAccounts((prev) => {
+        const exists = prev.some(
+          (acc) =>
+            acc.id === targetId ||
+            (identSlug && normalizeUsernameSlug(acc.username) === identSlug)
+        );
+        if (!exists) return prev;
+        return prev.map((acc) => {
+          const matches =
+            acc.id === targetId ||
+            (identSlug && normalizeUsernameSlug(acc.username) === identSlug);
+          if (!matches) return acc;
+          return {
+            ...acc,
+            proStatus: 'pending',
+            proRequestedAt: nowIso,
+            proPaymentMethod: payload.methodId,
+            proPaymentNote: payload.note || payload.methodTitle,
+            proPaymentProofDataUrl: payload.proofDataUrl,
+            proPaymentProofName: payload.proofName,
+            proPaymentProofMime: payload.proofMime,
+            proPaymentProofSizeBytes: payload.proofSizeBytes,
+            updatedAt: nowIso,
+          };
+        });
+      });
+
+      recordSchoolActivity(
+        'pro_payment',
+        `Mengirim bukti pembayaran Mode Pro (${payload.methodTitle} · ${payload.proofName})`
+      );
+
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        await submitProPaymentToAppsScript(resolvedUrl, targetId, {
+          schoolUsername: authSession.username,
+          proStatus: 'pending',
+          proRequestedAt: nowIso,
+          proPaymentMethod: payload.methodId,
+          proPaymentNote: payload.note || payload.methodTitle,
+          proPaymentProofDataUrl: payload.proofDataUrl,
+          proPaymentProofName: payload.proofName,
+          proPaymentProofMime: payload.proofMime,
+          proPaymentProofSizeBytes: payload.proofSizeBytes,
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
+    },
+    [authSession, isOnline, recordSchoolActivity, resolveActiveAppsScriptUrl]
+  );
+
+  const handleActivateProMode = useCallback(
+    async (schoolId: string) => {
+      if (!isMasterAdmin) return;
+      const nowIso = new Date().toISOString();
+      const expiresIso = computeProExpiryIso(nowIso);
+      const target = schoolAccounts.find((acc) => acc.id === schoolId);
+      const updatedAccount: SchoolAccount | null = target
+        ? {
+            ...target,
+            proStatus: 'active',
+            proActivatedAt: nowIso,
+            proExpiresAt: expiresIso,
+            updatedAt: nowIso,
+          }
+        : null;
+
+      setSchoolAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === schoolId
+            ? {
+                ...acc,
+                proStatus: 'active',
+                proActivatedAt: nowIso,
+                proExpiresAt: expiresIso,
+                updatedAt: nowIso,
+              }
+            : acc
+        )
+      );
+
+      if (updatedAccount && firebaseUid) {
+        await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
+      }
+      if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+        await updateSchoolProStatusInAppsScript(
+          syncConfig.appsScriptUrl,
+          schoolId,
+          {
+            proStatus: 'active',
+            proActivatedAt: nowIso,
+            proExpiresAt: expiresIso,
+            updatedAt: nowIso,
+          }
+        ).catch(() => {});
+      }
+    },
+    [isMasterAdmin, schoolAccounts, firebaseUid, syncConfig.appsScriptUrl]
+  );
+
+  const handleDeactivateProMode = useCallback(
+    async (schoolId: string) => {
+      if (!isMasterAdmin) return;
+      const nowIso = new Date().toISOString();
+      const target = schoolAccounts.find((acc) => acc.id === schoolId);
+      const updatedAccount: SchoolAccount | null = target
+        ? {
+            ...target,
+            proStatus: 'none',
+            proActivatedAt: undefined,
+            proExpiresAt: undefined,
+            updatedAt: nowIso,
+          }
+        : null;
+
+      setSchoolAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === schoolId
+            ? {
+                ...acc,
+                proStatus: 'none',
+                proActivatedAt: undefined,
+                proExpiresAt: undefined,
+                updatedAt: nowIso,
+              }
+            : acc
+        )
+      );
+
+      if (updatedAccount && firebaseUid) {
+        await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
+      }
+      if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+        await updateSchoolProStatusInAppsScript(
+          syncConfig.appsScriptUrl,
+          schoolId,
+          {
+            proStatus: 'none',
+            proActivatedAt: '',
+            proExpiresAt: '',
+            updatedAt: nowIso,
+          }
+        ).catch(() => {});
+      }
+    },
+    [isMasterAdmin, schoolAccounts, firebaseUid, syncConfig.appsScriptUrl]
+  );
+
   const handleLoginSuccess = useCallback(
     (session: AuthSession) => {
       if (
@@ -1486,25 +1757,43 @@ export default function App() {
         );
       }
 
+      const targetAcc =
+        session.role === 'school_admin'
+          ? schoolAccounts.find(
+              (acc) =>
+                acc.id === session.schoolId ||
+                acc.id === session.userId ||
+                normalizeUsernameSlug(acc.username) ===
+                  normalizeUsernameSlug(session.username)
+            ) ?? null
+          : null;
+      const sessionIsPro =
+        session.role === 'master_admin' ||
+        isAccountProActive(targetAcc, Date.now());
+      const effectiveLoginAudio = resolveEffectiveAudioSettings(
+        scopedAudio,
+        sessionIsPro
+      );
+
       // Unlock browser audio cleanly on login gesture and play welcoming chime if not muted
       void audioEngine.unlock().then((ok) => {
         if (ok) {
           setAudioUnlocked(true);
-          if (!scopedAudio.bellSoundMuted) {
+          if (!effectiveLoginAudio.bellSoundMuted) {
             const chimePreset =
               openingSound.preset === 'custom' && openingSound.dataUrl
                 ? 'custom'
-                : scopedAudio.openingChime;
+                : effectiveLoginAudio.openingChime;
             const chimeUrl =
               openingSound.preset === 'custom' && openingSound.dataUrl
                 ? openingSound.dataUrl
-                : scopedAudio.customOpeningAudioDataUrl;
+                : effectiveLoginAudio.customOpeningAudioDataUrl;
             void audioEngine.playChimePreview(
               chimePreset,
               chimeUrl,
-              scopedAudio.bellVolume,
+              effectiveLoginAudio.bellVolume,
               chimePreset === 'custom_notes'
-                ? scopedAudio.customOpeningNotes
+                ? effectiveLoginAudio.customOpeningNotes
                 : undefined
             );
           }
@@ -1515,7 +1804,13 @@ export default function App() {
         setAuthTransition(null);
       }, 1050);
     },
-    [hydrateWorkspaceForScope, openingSound.dataUrl, openingSound.preset, recordSchoolActivity]
+    [
+      hydrateWorkspaceForScope,
+      openingSound.dataUrl,
+      openingSound.preset,
+      recordSchoolActivity,
+      schoolAccounts,
+    ]
   );
   handleLoginSuccessRef.current = handleLoginSuccess;
 
@@ -1856,7 +2151,12 @@ export default function App() {
     const current = new Date();
     setNow(current);
 
-    if (!authSession || !masterEnabled || !audioUnlocked || activeProfile === 'libur') {
+    if (
+      !authSession ||
+      !masterEnabled ||
+      !audioUnlocked ||
+      effectiveProfile === 'libur'
+    ) {
       return;
     }
 
@@ -1878,7 +2178,7 @@ export default function App() {
     );
 
     if (match) {
-      const triggerKey = `${scopeKey}_${dateStamp}_${activeProfile}_${dayKey}_${match.id}_${match.time}`;
+      const triggerKey = `${scopeKey}_${dateStamp}_${effectiveProfile}_${dayKey}_${match.id}_${match.time}`;
       if (lastTriggeredRef.current !== triggerKey) {
         lastTriggeredRef.current = triggerKey;
         void triggerPlayback({
@@ -1905,7 +2205,7 @@ export default function App() {
         45
       );
       if (preMatch) {
-        const preKey = `${scopeKey}_${dateStamp}_${activeProfile}_${dayKey}_pre_${preMatch.id}`;
+        const preKey = `${scopeKey}_${dateStamp}_${effectiveProfile}_${dayKey}_pre_${preMatch.id}`;
         if (lastPreBellRef.current !== preKey) {
           lastPreBellRef.current = preKey;
           const preCfg = resolvePreBellSoundConfig(settingsRef.current);
@@ -1961,7 +2261,7 @@ export default function App() {
     authSession,
     masterEnabled,
     audioUnlocked,
-    activeProfile,
+    effectiveProfile,
     activeSchedules,
     scopeKey,
     triggerPlayback,
@@ -1971,8 +2271,8 @@ export default function App() {
   usePrecisionTicker(handleTick);
 
   const sessionStatus = useMemo(
-    () => getSessionStatus(now, activeSchedules, activeProfile),
-    [now, activeSchedules, activeProfile]
+    () => getSessionStatus(now, activeSchedules, effectiveProfile),
+    [now, activeSchedules, effectiveProfile]
   );
 
   const updateActiveSchedule = useCallback(
@@ -2073,7 +2373,9 @@ export default function App() {
     await audioEngine.playChimePreview(
       preset,
       customDataUrl,
-      typeof volumeOverride === 'number' ? volumeOverride : audioSettings.bellVolume,
+      typeof volumeOverride === 'number'
+        ? volumeOverride
+        : effectiveAudioSettings.bellVolume,
       customNotes
     );
     setPlaybackStage('idle');
@@ -2160,6 +2462,13 @@ export default function App() {
     () => schoolAccounts.filter((acc) => acc.status === 'pending').length,
     [schoolAccounts]
   );
+  const pendingProCount = useMemo(
+    () =>
+      schoolAccounts.filter(
+        (acc) => resolveAccountProStatus(acc, nowMs) === 'pending'
+      ).length,
+    [schoolAccounts, nowMs]
+  );
 
   const visibleActivities = useMemo(() => {
     if (isMasterAdmin) return schoolActivities;
@@ -2174,7 +2483,7 @@ export default function App() {
         {showSplash && (
           <OpeningSplash
             identity={schoolIdentity}
-            audioSettings={audioSettings}
+            audioSettings={effectiveAudioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
             globalOpeningSound={openingSound}
             showAuthorCredit={showAuthorCredit}
@@ -2194,7 +2503,7 @@ export default function App() {
 
         <LoginScreen
           schoolAccounts={schoolAccounts}
-          appearance={appearance}
+          appearance={effectiveAppearance}
           showAuthorCredit={showAuthorCredit}
           masterLogoDataUrl={masterLogoDataUrl}
           externalRedirectError={redirectLoginError}
@@ -2209,6 +2518,7 @@ export default function App() {
   // Enforce strict role-gated view and sub-view safety
   const masterAllowedViews: AppView[] = [
     'dashboard',
+    'pro',
     'history',
     'appearance',
     'backup',
@@ -2238,7 +2548,7 @@ export default function App() {
         {showSplash && (
           <OpeningSplash
             identity={schoolIdentity}
-            audioSettings={audioSettings}
+            audioSettings={effectiveAudioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
             globalOpeningSound={openingSound}
             showAuthorCredit={showAuthorCredit}
@@ -2259,22 +2569,32 @@ export default function App() {
           identity={schoolIdentity}
           status={sessionStatus}
           todayItems={todayList}
-          activeProfile={activeProfile}
+          activeProfile={effectiveProfile}
           masterEnabled={masterEnabled}
-          bellSoundMuted={Boolean(audioSettings.bellSoundMuted)}
+          bellSoundMuted={Boolean(effectiveAudioSettings.bellSoundMuted)}
+          isProActive={isProActive}
           backgroundKeepaliveActive={backgroundKeepaliveActive}
           isOnline={isOnline}
           isFullscreen={isFullscreen}
           playbackStage={playbackStage}
           playbackTitle={playbackTitle}
-          languageMode={audioSettings.languageMode}
-          voiceCharacter={audioSettings.voiceCharacter ?? 'energik_pagi'}
+          languageMode={effectiveAudioSettings.languageMode}
+          voiceCharacter={effectiveAudioSettings.voiceCharacter ?? 'natural_netral'}
           onToggleMaster={() => setMasterEnabled((v) => !v)}
           onToggleBellMuted={handleToggleBellMuted}
           onToggleFullscreen={handleToggleFullscreen}
           onExitDisplay={() => handleSelectView('dashboard')}
           onStopAudio={handleStopAudio}
           onTriggerQuick={(req) => void triggerPlayback(req)}
+          onLockedFeature={(featureName) => setLockedFeatureModal(featureName)}
+        />
+        <ProUpgradeModal
+          featureName={lockedFeatureModal}
+          onClose={() => setLockedFeatureModal(null)}
+          onGoToProMenu={() => {
+            setLockedFeatureModal(null);
+            handleSelectView('pro');
+          }}
         />
       </>
     );
@@ -2285,6 +2605,10 @@ export default function App() {
       ? isMasterAdmin
         ? 'Dashboard · Daftar Sekolah'
         : 'Jadwal & Studio Siaran'
+      : effectiveView === 'pro'
+      ? isMasterAdmin
+        ? 'Verifikasi & Aktivasi Mode Pro'
+        : 'Mode Pro & Pembayaran'
       : effectiveView === 'history'
       ? isMasterAdmin
         ? 'Riwayat Siaran, Aktivitas & Offline'
@@ -2305,7 +2629,7 @@ export default function App() {
   let onSelectSubKey: (id: string) => void = () => {};
 
   if (effectiveView === 'dashboard' && !isMasterAdmin) {
-    currentSubMenus = DASHBOARD_SUB_MENUS;
+    currentSubMenus = getDashboardSubMenus(isProActive);
     activeSubKey = dashboardSubView;
     onSelectSubKey = (id) => setDashboardSubView(id as DashboardSubView);
   } else if (effectiveView === 'audio' && !isMasterAdmin) {
@@ -2325,14 +2649,14 @@ export default function App() {
   return (
     <div className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row relative">
       <BackgroundAccentLayer
-        accent={appearance.bgAccent}
+        accent={effectiveAppearance.bgAccent}
         isDark={themeMeta.isDark}
       />
 
       {showSplash && (
         <OpeningSplash
           identity={schoolIdentity}
-          audioSettings={audioSettings}
+          audioSettings={effectiveAudioSettings}
           masterLogoDataUrl={masterLogoDataUrl}
           globalOpeningSound={openingSound}
           showAuthorCredit={showAuthorCredit}
@@ -2353,6 +2677,8 @@ export default function App() {
       <Sidebar
         session={authSession}
         pendingSchoolsCount={pendingSchoolsCount}
+        pendingProCount={pendingProCount}
+        isProActive={isProActive}
         showAuthorCredit={showAuthorCredit}
         activeView={effectiveView}
         dashboardSubView={dashboardSubView}
@@ -2408,15 +2734,15 @@ export default function App() {
               <button
                 type="button"
                 data-testid="header-mute-bell-btn"
-                aria-pressed={Boolean(audioSettings.bellSoundMuted)}
+                aria-pressed={Boolean(effectiveAudioSettings.bellSoundMuted)}
                 onClick={handleToggleBellMuted}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  audioSettings.bellSoundMuted
+                  effectiveAudioSettings.bellSoundMuted
                     ? 'bg-amber-600 text-white hover:bg-amber-700'
                     : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
                 }`}
               >
-                {audioSettings.bellSoundMuted ? (
+                {effectiveAudioSettings.bellSoundMuted ? (
                   <>
                     <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="sm:hidden">Bel Nonaktif</span>
@@ -2478,13 +2804,23 @@ export default function App() {
                     aria-selected={isSubActive}
                     data-testid={`submenu-${sub.id}`}
                     onClick={() => onSelectSubKey(sub.id)}
-                    className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isSubActive
                         ? 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 shadow-sm'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {sub.label}
+                    <span>{sub.label}</span>
+                    {sub.locked && (
+                      <Lock
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isSubActive
+                            ? 'text-amber-200 dark:text-slate-950'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -2533,18 +2869,22 @@ export default function App() {
                   <ClockAndStatusPanel
                     now={now}
                     status={sessionStatus}
-                    activeProfile={activeProfile}
+                    activeProfile={effectiveProfile}
                     masterEnabled={masterEnabled}
                     playbackStage={playbackStage}
                     playbackTitle={playbackTitle}
-                    languageMode={audioSettings.languageMode}
+                    languageMode={effectiveAudioSettings.languageMode}
                     onEnterFullscreenDisplay={() => handleSelectView('display')}
                   />
 
                   <QuickTriggersPanel
                     isPlaying={isPlaying}
-                    audioSettings={audioSettings}
+                    audioSettings={effectiveAudioSettings}
+                    isProActive={isProActive}
                     onTrigger={triggerPlayback}
+                    onLockedFeature={(featureName) =>
+                      setLockedFeatureModal(featureName)
+                    }
                   />
                 </>
               )}
@@ -2553,8 +2893,12 @@ export default function App() {
               !isMasterAdmin &&
               dashboardSubView === 'jadwal' && (
                 <ScheduleManager
-                  activeProfile={activeProfile}
+                  activeProfile={effectiveProfile}
                   onSelectProfile={setActiveProfile}
+                  isProActive={isProActive}
+                  onLockedFeature={(featureName) =>
+                    setLockedFeatureModal(featureName)
+                  }
                   schedules={activeSchedules}
                   activeDay={selectedDay}
                   todayDayKey={sessionStatus.dayKey}
@@ -2580,10 +2924,12 @@ export default function App() {
               !isMasterAdmin &&
               dashboardSubView === 'studio' && (
                 <CustomPagingPanel
+                  isProActive={isProActive}
                   customPresets={customPresets}
                   onBroadcast={triggerPlayback}
                   onSavePreset={handleSaveCustomPreset}
                   onDeletePreset={handleDeleteCustomPreset}
+                  onGoToProMenu={() => handleSelectView('pro')}
                 />
               )}
 
@@ -2609,19 +2955,27 @@ export default function App() {
             {effectiveView === 'audio' && !isMasterAdmin && (
               <AudioSettingsPanel
                 activeSubMenu={audioSubView}
-                settings={audioSettings}
+                settings={effectiveAudioSettings}
+                isProActive={isProActive}
                 onUpdateSettings={handleUpdateAudioSettings}
                 onPreviewChime={handlePreviewChime}
                 onTestFullSequence={triggerPlayback}
+                onLockedFeature={(featureName) =>
+                  setLockedFeatureModal(featureName)
+                }
               />
             )}
 
             {effectiveView === 'appearance' && (
               <AppearancePanel
-                appearance={{ ...appearance, showAuthorCredit }}
+                appearance={{ ...effectiveAppearance, showAuthorCredit }}
                 isMasterAdmin={isMasterAdmin}
+                isProActive={isProActive}
                 onUpdateAppearance={setAppearance}
                 onToggleAuthorCredit={handleToggleAuthorCredit}
+                onLockedFeature={(featureName) =>
+                  setLockedFeatureModal(featureName)
+                }
               />
             )}
 
@@ -2629,13 +2983,14 @@ export default function App() {
               <BackupAndIdentityPanel
                 activeSubMenu={effectiveBackupSub}
                 session={authSession}
+                isProActive={isProActive}
                 identity={schoolIdentity}
-                audioSettings={audioSettings}
-                activeProfile={activeProfile}
+                audioSettings={effectiveAudioSettings}
+                activeProfile={effectiveProfile}
                 schedules={activeSchedules}
                 profileSchedules={profileSchedules}
                 customPresets={customPresets}
-                appearanceSettings={appearance}
+                appearanceSettings={effectiveAppearance}
                 schoolAccounts={schoolAccounts}
                 syncConfig={syncConfig}
                 syncStatus={syncStatus}
@@ -2649,6 +3004,22 @@ export default function App() {
                 onSignInGoogle={() => void handleSignInGoogle()}
                 onSignOutGoogle={() => void handleSignOutGoogle()}
                 onPullFromAppsScript={() => void handlePullFromAppsScript()}
+                onLockedFeature={(featureName) =>
+                  setLockedFeatureModal(featureName)
+                }
+              />
+            )}
+
+            {effectiveView === 'pro' && (
+              <ProModePanel
+                isMasterAdmin={isMasterAdmin}
+                currentSchoolAccount={currentSchoolAccount}
+                schoolAccounts={schoolAccounts}
+                isSyncing={registrySyncing}
+                onRefreshRegistry={() => void handleRefreshRegistry()}
+                onSubmitPaymentProof={handleSubmitProPaymentProof}
+                onActivatePro={handleActivateProMode}
+                onDeactivatePro={handleDeactivateProMode}
               />
             )}
           </div>
@@ -2683,6 +3054,15 @@ export default function App() {
         sourceCount={(activeSchedules[selectedDay] ?? []).length}
         onClose={() => setCopyModalOpen(false)}
         onConfirmCopy={handleConfirmCopy}
+      />
+
+      <ProUpgradeModal
+        featureName={lockedFeatureModal}
+        onClose={() => setLockedFeatureModal(null)}
+        onGoToProMenu={() => {
+          setLockedFeatureModal(null);
+          handleSelectView('pro');
+        }}
       />
     </div>
   );

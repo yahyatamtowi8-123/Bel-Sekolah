@@ -272,6 +272,16 @@ service cloud.firestore {
           'role',
           'ownerUid',
           'approvedAt',
+          'proStatus',
+          'proActivatedAt',
+          'proExpiresAt',
+          'proRequestedAt',
+          'proPaymentMethod',
+          'proPaymentNote',
+          'proPaymentProofDataUrl',
+          'proPaymentProofName',
+          'proPaymentProofMime',
+          'proPaymentProofSizeBytes',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -287,6 +297,16 @@ service cloud.firestore {
         data.role == 'school_admin' &&
         (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
         (!('approvedAt' in data) || data.approvedAt == null || (data.approvedAt is string && data.approvedAt.size() <= 60)) &&
+        (!('proStatus' in data) || data.proStatus in ['none', 'pending', 'active', 'expired']) &&
+        (!('proActivatedAt' in data) || data.proActivatedAt == null || (data.proActivatedAt is string && data.proActivatedAt.size() <= 60)) &&
+        (!('proExpiresAt' in data) || data.proExpiresAt == null || (data.proExpiresAt is string && data.proExpiresAt.size() <= 60)) &&
+        (!('proRequestedAt' in data) || data.proRequestedAt == null || (data.proRequestedAt is string && data.proRequestedAt.size() <= 60)) &&
+        (!('proPaymentMethod' in data) || data.proPaymentMethod == null || (data.proPaymentMethod is string && data.proPaymentMethod.size() <= 32)) &&
+        (!('proPaymentNote' in data) || data.proPaymentNote == null || (data.proPaymentNote is string && data.proPaymentNote.size() <= 240)) &&
+        (!('proPaymentProofDataUrl' in data) || data.proPaymentProofDataUrl == null || (data.proPaymentProofDataUrl is string && data.proPaymentProofDataUrl.size() <= 450000)) &&
+        (!('proPaymentProofName' in data) || data.proPaymentProofName == null || (data.proPaymentProofName is string && data.proPaymentProofName.size() <= 160)) &&
+        (!('proPaymentProofMime' in data) || data.proPaymentProofMime == null || (data.proPaymentProofMime is string && data.proPaymentProofMime.size() <= 60)) &&
+        (!('proPaymentProofSizeBytes' in data) || data.proPaymentProofSizeBytes == null || (data.proPaymentProofSizeBytes is int && data.proPaymentProofSizeBytes >= 0 && data.proPaymentProofSizeBytes <= 307200)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -310,6 +330,9 @@ service cloud.firestore {
           'passwordHash',
           'status',
           'role',
+          'proStatus',
+          'proActivatedAt',
+          'proExpiresAt',
           'updatedAt'
         ]) &&
         data.id is string && data.id == lookupKey &&
@@ -320,6 +343,9 @@ service cloud.firestore {
         data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200 &&
         data.status in ['pending', 'approved', 'rejected'] &&
         data.role == 'school_admin' &&
+        (!('proStatus' in data) || data.proStatus in ['none', 'pending', 'active', 'expired']) &&
+        (!('proActivatedAt' in data) || data.proActivatedAt == null || (data.proActivatedAt is string && data.proActivatedAt.size() <= 60)) &&
+        (!('proExpiresAt' in data) || data.proExpiresAt == null || (data.proExpiresAt is string && data.proExpiresAt.size() <= 60)) &&
         data.updatedAt is timestamp;
     }
 
@@ -385,7 +411,9 @@ service cloud.firestore {
           'audio_settings',
           'identity_update',
           'backup_json',
-          'reset'
+          'reset',
+          'pro_payment',
+          'pro_activation'
         ] &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
         data.timeLabel is string && data.timeLabel.size() >= 5 && data.timeLabel.size() <= 12 &&

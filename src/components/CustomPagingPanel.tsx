@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import {
   BookmarkPlus,
+  Crown,
   Languages,
+  Lock,
   Megaphone,
   Play,
   RefreshCw,
@@ -15,17 +17,21 @@ import type {
 import { translateIdToEn } from '../utils/idToEnTranslator';
 
 interface CustomPagingPanelProps {
+  isProActive: boolean;
   customPresets: CustomAnnouncementPreset[];
   onBroadcast: (request: PlaybackRequest) => void;
   onSavePreset: (preset: Omit<CustomAnnouncementPreset, 'id' | 'createdAt'>) => void;
   onDeletePreset: (id: string) => void;
+  onGoToProMenu: () => void;
 }
 
 export function CustomPagingPanel({
+  isProActive,
   customPresets,
   onBroadcast,
   onSavePreset,
   onDeletePreset,
+  onGoToProMenu,
 }: CustomPagingPanelProps) {
   const [title, setTitle] = useState('Pengumuman Khusus Sekolah');
   const [textId, setTextId] = useState('');
@@ -106,6 +112,42 @@ export function CustomPagingPanel({
       textEn: textEn.trim(),
     });
   };
+
+  if (!isProActive) {
+    return (
+      <section
+        data-testid="studio-pro-locked"
+        aria-label="Studio Siaran Langsung Terkunci Mode Pro"
+        className="rounded-xl bg-white dark:bg-slate-900 border border-amber-300/70 dark:border-amber-700/50 p-6 sm:p-8 text-center space-y-4"
+      >
+        <div className="mx-auto h-12 w-12 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 flex items-center justify-center">
+          <Lock
+            className="h-6 w-6 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          />
+        </div>
+        <div className="max-w-lg mx-auto space-y-1.5">
+          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            Studio Siaran Langsung Terkunci (Khusus Mode Pro)
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            Fitur Studio Siaran Langsung, templat panggilan cepat, dan siaran teks bebas otomatis tersedia pada akun sekolah yang telah mengaktifkan <strong>Mode Pro</strong>.
+          </p>
+        </div>
+        <div>
+          <button
+            type="button"
+            data-testid="studio-unlock-pro-btn"
+            onClick={onGoToProMenu}
+            className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer"
+          >
+            <Crown className="h-4 w-4" aria-hidden="true" />
+            Aktifkan Mode Pro Sekarang
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section

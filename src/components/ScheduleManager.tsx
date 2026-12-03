@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Clock,
   Copy,
+  Lock,
   Pencil,
   Play,
   Plus,
@@ -28,10 +29,13 @@ import {
   CATEGORY_META,
   SCHEDULE_PROFILE_META,
 } from '../utils/categoryMeta';
+import { isScheduleProfileLocked } from '../utils/proTierLogic';
 
 interface ScheduleManagerProps {
   activeProfile: ScheduleProfileId;
   onSelectProfile: (profile: ScheduleProfileId) => void;
+  isProActive: boolean;
+  onLockedFeature: (featureName: string) => void;
   schedules: WeeklySchedule;
   activeDay: DayKey;
   todayDayKey: DayKey | null;
@@ -49,6 +53,8 @@ interface ScheduleManagerProps {
 export function ScheduleManager({
   activeProfile,
   onSelectProfile,
+  isProActive,
+  onLockedFeature,
   schedules,
   activeDay,
   todayDayKey,
@@ -114,19 +120,37 @@ export function ScheduleManager({
         >
           {VALID_PROFILES.map((profile) => {
             const isSelected = activeProfile === profile;
+            const locked = isScheduleProfileLocked(profile, isProActive);
             return (
               <button
                 key={profile}
                 type="button"
+                data-testid={`profile-btn-${profile}`}
                 aria-pressed={isSelected}
-                onClick={() => onSelectProfile(profile)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isSelected
+                onClick={() => {
+                  if (locked) {
+                    onLockedFeature(
+                      `Profil Jadwal Aktif: ${SCHEDULE_PROFILE_META[profile].label}`
+                    );
+                    return;
+                  }
+                  onSelectProfile(profile);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  locked
+                    ? 'text-slate-500 dark:text-slate-400 opacity-85 hover:text-amber-700 dark:hover:text-amber-300'
+                    : isSelected
                     ? 'bg-white dark:bg-slate-900 text-blue-800 dark:text-sky-400 shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {SCHEDULE_PROFILE_META[profile].label}
+                <span>{SCHEDULE_PROFILE_META[profile].label}</span>
+                {locked && (
+                  <Lock
+                    className="h-3 w-3 text-amber-600 dark:text-amber-400"
+                    aria-label="Terkunci Mode Pro"
+                  />
+                )}
               </button>
             );
           })}
