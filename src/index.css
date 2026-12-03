@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: var(--app-font-display, "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif);
+  --font-sans: var(--app-font-sans, "DM Sans", ui-sans-serif, system-ui, sans-serif);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --app-font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --app-font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --app-bg-tint: #f8fafc;
+  --app-accent-glow: rgba(37, 99, 235, 0.14);
+  --app-accent-secondary: rgba(16, 185, 129, 0.1);
+}
+
+:root[data-theme="emerald_campus"] {
+  --app-bg-tint: #f3f9f6;
+  --app-accent-glow: rgba(5, 150, 105, 0.15);
+  --app-accent-secondary: rgba(14, 165, 233, 0.1);
+}
+
+:root[data-theme="amber_heritage"] {
+  --app-bg-tint: #faf9f5;
+  --app-accent-glow: rgba(79, 70, 229, 0.13);
+  --app-accent-secondary: rgba(217, 119, 6, 0.1);
+}
+
+:root[data-theme="midnight_slate"] {
+  --app-bg-tint: #090e1a;
+  --app-accent-glow: rgba(56, 189, 248, 0.18);
+  --app-accent-secondary: rgba(99, 102, 241, 0.14);
+}
+
+:root[data-theme="obsidian_emerald"] {
+  --app-bg-tint: #070c12;
+  --app-accent-glow: rgba(16, 185, 129, 0.18);
+  --app-accent-secondary: rgba(56, 189, 248, 0.12);
+}
+
+@layer base {
+  body {
+    font-family: var(--app-font-sans);
+    background-color: var(--app-bg-tint);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--app-font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes gentleDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(16px, -12px, 0) scale(1.04);
+  }
+}
+
+@keyframes pulseRingSlow {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  70% {
+    transform: scale(1.12);
+    opacity: 0.08;
+  }
+  100% {
+    transform: scale(1.16);
+    opacity: 0;
+  }
+}
+
+.animate-gentle-drift {
+  animation: gentleDrift 18s ease-in-out infinite;
+}
+
+.animate-pulse-ring-slow {
+  animation: pulseRingSlow 4.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}

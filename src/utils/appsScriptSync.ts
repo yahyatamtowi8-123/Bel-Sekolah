@@ -1,0 +1,511 @@
+import type {
+  AudioSettings,
+  BroadcastLogEntry,
+  CustomAnnouncementPreset,
+  ProfileSchedulesMap,
+  ScheduleProfileId,
+  SchoolAccount,
+  SchoolApprovalStatus,
+  SchoolIdentity,
+} from '../types/bell';
+import {
+  loadPendingAppsScriptPayload,
+  savePendingAppsScriptPayload,
+} from './storage';
+
+export interface AppsScriptSyncPayload {
+  action: 'sync_all';
+  syncedAt: string;
+  schoolIdentity: {
+    name: string;
+    subtitle: string;
+  };
+  activeProfile: ScheduleProfileId;
+  masterEnabled: boolean;
+  audioSettings: Omit<
+    AudioSettings,
+    'customOpeningAudioDataUrl' | 'customClosingAudioDataUrl'
+  >;
+  profileSchedules: ProfileSchedulesMap;
+  customPresets: CustomAnnouncementPreset[];
+  broadcastLog: BroadcastLogEntry[];
+  showAuthorCredit?: boolean;
+  schoolAccounts?: SchoolAccount[];
+}
+
+export interface AppsScriptPullResult {
+  ok: boolean;
+  data?: Partial<AppsScriptSyncPayload>;
+  error?: string;
+}
+
+export function isValidAppsScriptUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'script.google.com' ||
+        parsed.hostname === 'script.googleusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function buildAppsScriptPayload(input: {
+  schoolIdentity: SchoolIdentity;
+  activeProfile: ScheduleProfileId;
+  masterEnabled: boolean;
+  audioSettings: AudioSettings;
+  profileSchedules: ProfileSchedulesMap;
+  customPresets: CustomAnnouncementPreset[];
+  broadcastLog: BroadcastLogEntry[];
+  showAuthorCredit?: boolean;
+  schoolAccounts?: SchoolAccount[];
+}): AppsScriptSyncPayload {
+  const {
+    customOpeningAudioDataUrl: _openData,
+    customClosingAudioDataUrl: _closeData,
+    ...safeAudio
+  } = input.audioSettings;
+
+  return {
+    action: 'sync_all',
+    syncedAt: new Date().toISOString(),
+    schoolIdentity: {
+      name: input.schoolIdentity.name,
+      subtitle: input.schoolIdentity.subtitle,
+    },
+    activeProfile: input.activeProfile,
+    masterEnabled: input.masterEnabled,
+    audioSettings: safeAudio,
+    profileSchedules: input.profileSchedules,
+    customPresets: input.customPresets,
+    broadcastLog: input.broadcastLog.slice(0, 60),
+    ...(typeof input.showAuthorCredit === 'boolean'
+      ? { showAuthorCredit: input.showAuthorCredit }
+      : {}),
+    ...(Array.isArray(input.schoolAccounts)
+      ? { schoolAccounts: input.schoolAccounts }
+      : {}),
+  };
+}
+
+export async function pushToAppsScript(
+  url: string,
+  payload: AppsScriptSyncPayload
+): Promise<{ ok: boolean; queued: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed)) {
+    return {
+      ok: false,
+      queued: false,
+      error: 'URL Web App Google Apps Script tidak valid.',
+    };
+  }
+
+  const serialized = JSON.stringify(payload);
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    savePendingAppsScriptPayload(serialized);
+    return { ok: false, queued: true };
+  }
+
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: serialized,
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const body = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+
+    if (body && body.ok === false) {
+      throw new Error(body.error || 'Apps Script mengembalikan status gagal.');
+    }
+
+    savePendingAppsScriptPayload(null);
+    return { ok: true, queued: false };
+  } catch (err) {
+    savePendingAppsScriptPayload(serialized);
+    return {
+      ok: false,
+      queued: true,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke Google Apps Script.',
+    };
+  }
+}
+
+export async function flushPendingAppsScriptSync(
+  url: string
+): Promise<{ flushed: boolean; error?: string }> {
+  const pending = loadPendingAppsScriptPayload();
+  if (!pending || !isValidAppsScriptUrl(url)) {
+    return { flushed: false };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { flushed: false };
+  }
+
+  try {
+    const res = await fetch(url.trim(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: pending,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    savePendingAppsScriptPayload(null);
+    return { flushed: true };
+  } catch (err) {
+    return {
+      flushed: false,
+      error: err instanceof Error ? err.message : 'Gagal sinkron ulang antrean.',
+    };
+  }
+}
+
+export async function pullFromAppsScript(
+  url: string
+): Promise<AppsScriptPullResult> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed)) {
+    return { ok: false, error: 'URL Apps Script tidak valid.' };
+  }
+
+  try {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    const res = await fetch(`${trimmed}${sep}action=load`, {
+      method: 'GET',
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as {
+      ok?: boolean;
+      data?: Partial<AppsScriptSyncPayload>;
+      error?: string;
+    };
+    if (!json || json.ok === false) {
+      return {
+        ok: false,
+        error: json?.error || 'Respons Apps Script tidak valid.',
+      };
+    }
+    return { ok: true, data: json.data };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengambil data dari Google Spreadsheet.',
+    };
+  }
+}
+
+export async function registerSchoolToAppsScript(
+  url: string,
+  account: SchoolAccount
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'register_school',
+        account,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    return { ok: body.ok !== false, error: body.error };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Gagal kirim.' };
+  }
+}
+
+export async function updateSchoolStatusInAppsScript(
+  url: string,
+  schoolId: string,
+  status: SchoolApprovalStatus
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'update_school_status',
+        schoolId,
+        status,
+        updatedAt: new Date().toISOString(),
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Gagal memperbarui status.' };
+  }
+}
+
+export async function fetchSchoolsFromAppsScript(
+  url: string
+): Promise<{ ok: boolean; accounts: SchoolAccount[]; showAuthorCredit?: boolean }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false, accounts: [] };
+  }
+  try {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    const res = await fetch(`${trimmed}${sep}action=list_schools`, { method: 'GET' });
+    if (!res.ok) return { ok: false, accounts: [] };
+    const json = (await res.json()) as {
+      ok?: boolean;
+      accounts?: SchoolAccount[];
+      showAuthorCredit?: boolean;
+    };
+    if (!json || json.ok === false) return { ok: false, accounts: [] };
+    return {
+      ok: true,
+      accounts: Array.isArray(json.accounts) ? json.accounts : [],
+      showAuthorCredit:
+        typeof json.showAuthorCredit === 'boolean' ? json.showAuthorCredit : undefined,
+    };
+  } catch {
+    return { ok: false, accounts: [] };
+  }
+}
+
+export function generateSchoolBellAppsScriptCode(): string {
+  return `// =====================================================================
+// GOOGLE APPS SCRIPT - DATABASE SPREADSHEET BEL SEKOLAH DWIBAHASA
+// Tempelkan kode ini di: Spreadsheet > Ekstensi > Apps Script > Deploy Web App
+// Akses: "Anyone" (Siapa saja), Jalankan sebagai: "Me" (Saya)
+// Mendukung Sinkronisasi Jadwal + Pendaftaran & Konfirmasi Akun Sekolah!
+// =====================================================================
+
+var DAYS = ['senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu'];
+var PROFILES = ['reguler', 'ujian', 'ramadhan'];
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function getOrCreateSheet(ss, name, headers) {
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  if (sheet.getLastRow() === 0 && headers && headers.length > 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readAccountsFromSheet(ss) {
+  var sh = ss.getSheetByName('Sekolah_Terdaftar');
+  if (!sh || sh.getLastRow() < 2) return [];
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 10).getValues();
+  return rows.filter(function(r) { return r[0]; }).map(function(r) {
+    return {
+      id: String(r[0]),
+      username: String(r[1]),
+      schoolName: String(r[2]),
+      npsn: String(r[3]),
+      email: String(r[4]),
+      phone: String(r[5]),
+      status: String(r[6]) || 'pending',
+      passwordHash: String(r[7]),
+      role: 'school_admin',
+      createdAt: String(r[8]) || new Date().toISOString(),
+      updatedAt: String(r[9]) || new Date().toISOString()
+    };
+  });
+}
+
+function writeAccountsToSheet(ss, accounts) {
+  var headers = ['ID', 'Username', 'Nama Sekolah', 'NPSN', 'Email', 'Nomor HP', 'Status', 'Password_Hash', 'Dibuat', 'Diperbarui'];
+  var sh = getOrCreateSheet(ss, 'Sekolah_Terdaftar', headers);
+  sh.clearContents();
+  sh.getRange(1, 1, 1, 10).setValues([headers]).setFontWeight('bold');
+  if (accounts && accounts.length > 0) {
+    var rows = accounts.map(function(a) {
+      return [a.id, a.username, a.schoolName, a.npsn, a.email, a.phone, a.status, a.passwordHash, a.createdAt, a.updatedAt];
+    });
+    sh.getRange(2, 1, rows.length, 10).setValues(rows);
+  }
+}
+
+function doGet(e) {
+  try {
+    var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'load';
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    if (action === 'list_schools') {
+      var accounts = readAccountsFromSheet(ss);
+      var shDb = ss.getSheetByName('DB_JSON');
+      var showCredit = true;
+      if (shDb && shDb.getLastRow() >= 2) {
+        var rawState = shDb.getRange(2, 2).getValue();
+        if (rawState) {
+          var parsedState = JSON.parse(rawState);
+          if (typeof parsedState.showAuthorCredit === 'boolean') {
+            showCredit = parsedState.showAuthorCredit;
+          }
+        }
+      }
+      return jsonResponse({ ok: true, accounts: accounts, showAuthorCredit: showCredit });
+    }
+
+    var sheetState = ss.getSheetByName('DB_JSON');
+    if (!sheetState || sheetState.getLastRow() < 2) {
+      return jsonResponse({ ok: true, data: null });
+    }
+    var raw = sheetState.getRange(2, 2).getValue();
+    var parsed = raw ? JSON.parse(raw) : null;
+    return jsonResponse({ ok: true, data: parsed });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err) });
+  }
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    var payload = JSON.parse(raw);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var nowStr = new Date().toISOString();
+
+    if (payload.action === 'register_school' && payload.account) {
+      var list = readAccountsFromSheet(ss);
+      var exists = list.some(function(a) { return a.id === payload.account.id || a.username === payload.account.username; });
+      if (!exists) {
+        list.unshift(payload.account);
+        writeAccountsToSheet(ss, list);
+      }
+      return jsonResponse({ ok: true, registered: true });
+    }
+
+    if (payload.action === 'update_school_status' && payload.schoolId) {
+      var accList = readAccountsFromSheet(ss).map(function(a) {
+        if (a.id === payload.schoolId) {
+          a.status = payload.status;
+          a.updatedAt = payload.updatedAt || nowStr;
+        }
+        return a;
+      });
+      writeAccountsToSheet(ss, accList);
+      return jsonResponse({ ok: true, updated: true });
+    }
+
+    // 1. Sheet Identitas & Status
+    var shId = getOrCreateSheet(ss, 'Identitas', ['Kunci', 'Nilai', 'Diperbarui']);
+    shId.clearContents();
+    shId.getRange(1, 1, 1, 3).setValues([['Kunci', 'Nilai', 'Diperbarui']]).setFontWeight('bold');
+    shId.getRange(2, 1, 4, 3).setValues([
+      ['Nama Sekolah', (payload.schoolIdentity && payload.schoolIdentity.name) || '', nowStr],
+      ['Subjudul / Kota', (payload.schoolIdentity && payload.schoolIdentity.subtitle) || '', nowStr],
+      ['Profil Aktif', payload.activeProfile || 'reguler', nowStr],
+      ['Otomatis Aktif', payload.masterEnabled ? 'ON' : 'OFF', nowStr]
+    ]);
+
+    // 2. Sheet Pengaturan Audio
+    if (payload.audioSettings) {
+      var shAudio = getOrCreateSheet(ss, 'Pengaturan_Audio', ['Parameter', 'Nilai']);
+      var keys = Object.keys(payload.audioSettings);
+      var rows = keys.map(function(k) { return [k, String(payload.audioSettings[k])]; });
+      shAudio.clearContents();
+      shAudio.getRange(1, 1, 1, 2).setValues([['Parameter', 'Nilai']]).setFontWeight('bold');
+      if (rows.length > 0) {
+        shAudio.getRange(2, 1, rows.length, 2).setValues(rows);
+      }
+    }
+
+    // 3. Sheet Jadwal Pelajaran
+    var shJadwal = getOrCreateSheet(ss, 'Jadwal_Bel', ['Profil', 'Hari', 'Jam', 'Nama Sesi', 'Kategori', 'Nada Bel', 'Aktif', 'Teks Indonesia', 'Teks Inggris', 'ID']);
+    var jadwalRows = [];
+    if (payload.profileSchedules) {
+      PROFILES.forEach(function(prof) {
+        var wk = payload.profileSchedules[prof];
+        if (!wk) return;
+        DAYS.forEach(function(day) {
+          var list = wk[day] || [];
+          list.forEach(function(item) {
+            jadwalRows.push([
+              prof, day, item.time, item.name, item.category,
+              item.bellTone, item.enabled ? 'AKTIF' : 'NONAKTIF',
+              item.textId, item.textEn, item.id
+            ]);
+          });
+        });
+      });
+    }
+    shJadwal.clearContents();
+    shJadwal.getRange(1, 1, 1, 10).setValues([['Profil', 'Hari', 'Jam', 'Nama Sesi', 'Kategori', 'Nada Bel', 'Aktif', 'Teks Indonesia', 'Teks Inggris', 'ID']]).setFontWeight('bold');
+    if (jadwalRows.length > 0) {
+      shJadwal.getRange(2, 1, jadwalRows.length, 10).setValues(jadwalRows);
+    }
+
+    // 4. Sheet Riwayat Siaran
+    var shLog = getOrCreateSheet(ss, 'Riwayat_Siaran', ['Waktu', 'Judul Sesi', 'Sumber', 'Mode Bahasa', 'Status', 'Timestamp']);
+    var logRows = (payload.broadcastLog || []).map(function(l) {
+      return [l.timeLabel, l.title, l.source, l.languageMode, l.status, l.timestamp];
+    });
+    shLog.clearContents();
+    shLog.getRange(1, 1, 1, 6).setValues([['Waktu', 'Judul Sesi', 'Sumber', 'Mode Bahasa', 'Status', 'Timestamp']]).setFontWeight('bold');
+    if (logRows.length > 0) {
+      shLog.getRange(2, 1, logRows.length, 6).setValues(logRows);
+    }
+
+    // 5. Sheet Sekolah_Terdaftar (jika disinkronkan oleh Master Admin)
+    if (Array.isArray(payload.schoolAccounts)) {
+      writeAccountsToSheet(ss, payload.schoolAccounts);
+    }
+
+    // 6. Sheet DB_JSON untuk Auto-Pull dua arah
+    var shDb = getOrCreateSheet(ss, 'DB_JSON', ['Kunci', 'Payload_JSON', 'Diperbarui']);
+    shDb.getRange(2, 1, 1, 3).setValues([['workspace', JSON.stringify(payload), nowStr]]);
+
+    return jsonResponse({ ok: true, updatedAt: nowStr });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+`;
+}

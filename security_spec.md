@@ -1,0 +1,23 @@
+# Security Specification & Payload-First TDD (`firestore.rules`)
+
+## 1. Data Invariants
+1. **Master Gate & Ownership**: Every `/schools/{schoolUid}` workspace document and its subcollections (`profileSchedules`, `customPresets`, `broadcastLogs`) can ONLY be read or modified by the verified authenticated owner (`request.auth.uid == schoolUid && request.auth.token.email_verified == true`) or the verified bootstrapped admin (`yahya.tamtowi@gmail.com`).
+2. **Parent Existence Invariant**: No `profileSchedules`, `customPresets`, or `broadcastLogs` document may be created unless the parent `/schools/{schoolUid}` exists and belongs to `request.auth.uid` (or admin).
+3. **School Accounts PII & Approval Tier Separation**: `/schoolAccounts/{schoolId}` contains school contact PII (`email`, `phone`, `npsn`) and `passwordHash`. Only Master Admin (`isAdmin()`) or the owning verified Firebase UID (`ownerUid == request.auth.uid`) may read a document; non-admin creates MUST force `status == 'pending' && role == 'school_admin'`; only `isAdmin()` can transition `status` to `'approved'` or `'rejected'` or delete school accounts.
+4. **Global App Settings Authority**: `/appSettings/{settingId}` (`showAuthorCredit`) can only be modified by Master Admin (`isAdmin()`).
+5. **Immutability & Temporal Integrity**: `ownerUid`, `id`, and `createdAt` are immutable; `createdAt == request.time` on creation; `updatedAt == request.time` on updates.
+6. **Strict Key & Type Blueprints + Array Bounds**: Every entity enforces `hasAll` + `hasOnly` on create, `affectedKeys().hasOnly(...)` on update, string `.size()` limits, enum allowlists, regex ID validation (`^[a-zA-Z0-9_\-]+$`), and bounded day schedule lists (`.size() <= 40` with element type checks).
+
+## 2. The "Dirty Dozen" Attack Payloads (All Must Yield `PERMISSION_DENIED`)
+1. **Unauthenticated Write**: `request.auth == null` writing to `/schools/abc` or `/schoolAccounts/s1`.
+2. **Unverified Email Spoof**: `request.auth.token.email == 'yahya.tamtowi@gmail.com'` with `email_verified: false`.
+3. **Cross-Tenant Hijack**: User B (`uid_b`) reading or updating `/schools/uid_a` or `/schoolAccounts/school_a`.
+4. **Privilege Escalation (Self-Approve)**: Non-admin registering `/schoolAccounts/s1` with `status: 'approved'`, or updating `status` from `'pending'` to `'approved'`.
+5. **Shadow / Ghost Field Injection**: Creating `/schools/uid_a` or `/schoolAccounts/s1` with extra field `isAdmin: true`.
+6. **Immutability Bypass (Update-Gap)**: Updating `/schools/uid_a` changing `ownerUid` or `createdAt`, or updating `/schoolAccounts/s1` changing `id` or `role`.
+7. **Server Timestamp Forgery**: Setting `createdAt` or `updatedAt` to a past client timestamp instead of `request.time`.
+8. **ID Poisoning**: Document path `{profileId}` or `{schoolId}` containing invalid chars or >128 chars (e.g. `../../../admin`).
+9. **Oversized String DoS**: `schoolName` > 140 chars or `textId` > 1000 chars.
+10. **Unbounded Array Exhaustion**: `senin` array with > 40 schedule entries or non-map element `[123]`.
+11. **Orphaned Subcollection Write**: Creating `/schools/uid_a/customPresets/p1` when `/schools/uid_a` does not exist.
+12. **Global Setting Tampering**: Non-admin attempting to write `/appSettings/global` (`showAuthorCredit: false`).

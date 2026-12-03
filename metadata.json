@@ -1,0 +1,6 @@
+{
+  "name": "Bel Sekolah Otomatis Dwibahasa",
+  "description": "Sistem kontrol bel sekolah otomatis dwibahasa (Indonesia & Inggris) dengan antrean audio berurutan, jadwal harian Senin–Sabtu, bel manual darurat, dan pencadangan JSON.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

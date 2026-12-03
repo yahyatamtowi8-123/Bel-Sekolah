@@ -1,0 +1,269 @@
+{
+  "entities": {
+    "SchoolWorkspace": {
+      "title": "SchoolWorkspace",
+      "description": "Root configuration, school identity, audio settings, and spreadsheet integration metadata for a school bell workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID owning this school workspace."
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the school."
+        },
+        "schoolSubtitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Subtitle or city location of the school."
+        },
+        "activeProfile": {
+          "type": "string",
+          "enum": ["reguler", "ujian", "ramadhan", "libur"],
+          "description": "Currently active schedule profile."
+        },
+        "masterEnabled": {
+          "type": "boolean",
+          "description": "Master automatic bell switch state."
+        },
+        "audioSettings": {
+          "type": "object",
+          "description": "Serialized audio chime, TTS voice character, volume, pause, and keepalive configuration."
+        },
+        "appsScriptUrl": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional Google Apps Script Web App endpoint URL for automatic Google Spreadsheet synchronization."
+        },
+        "spreadsheetUrl": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional Google Spreadsheet URL for quick access from the dashboard."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic cloud and spreadsheet synchronization is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "schoolName",
+        "schoolSubtitle",
+        "activeProfile",
+        "masterEnabled",
+        "audioSettings",
+        "appsScriptUrl",
+        "spreadsheetUrl",
+        "autoSyncEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProfileScheduleDoc": {
+      "title": "ProfileScheduleDoc",
+      "description": "Weekly schedule document (Senin through Sabtu) for a specific profile (reguler, ujian, ramadhan).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID."
+        },
+        "profileId": {
+          "type": "string",
+          "enum": ["reguler", "ujian", "ramadhan"],
+          "description": "Schedule profile identifier."
+        },
+        "senin": { "type": "array", "description": "Monday schedule items (max 40)." },
+        "selasa": { "type": "array", "description": "Tuesday schedule items (max 40)." },
+        "rabu": { "type": "array", "description": "Wednesday schedule items (max 40)." },
+        "kamis": { "type": "array", "description": "Thursday schedule items (max 40)." },
+        "jumat": { "type": "array", "description": "Friday schedule items (max 40)." },
+        "sabtu": { "type": "array", "description": "Saturday schedule items (max 40)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "profileId",
+        "senin",
+        "selasa",
+        "rabu",
+        "kamis",
+        "jumat",
+        "sabtu",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomPresetDoc": {
+      "title": "CustomPresetDoc",
+      "description": "Saved bilingual live-paging announcement preset.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "textId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "textEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "title", "textId", "textEn", "createdAt"]
+    },
+    "BroadcastLogDoc": {
+      "title": "BroadcastLogDoc",
+      "description": "Immutable audit log entry of a bell or announcement broadcast.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timeLabel": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 12
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "source": {
+          "type": "string",
+          "enum": ["schedule", "preview", "manual", "paging", "pre_bell"]
+        },
+        "languageMode": {
+          "type": "string",
+          "enum": ["bilingual", "id_only", "en_only"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Selesai", "Dihentikan"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "timeLabel",
+        "title",
+        "source",
+        "languageMode",
+        "status",
+        "createdAt"
+      ]
+    },
+    "SchoolAccount": {
+      "title": "SchoolAccount",
+      "description": "Registered school admin account awaiting or holding Master Admin confirmation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9_]+$" },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "npsn": { "type": "string", "pattern": "^[0-9]{8}$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "role": { "type": "string", "enum": ["school_admin"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "username",
+        "schoolName",
+        "npsn",
+        "email",
+        "phone",
+        "passwordHash",
+        "status",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppGlobalSettings": {
+      "title": "AppGlobalSettings",
+      "description": "Global application settings controlled exclusively by Master Admin.",
+      "type": "object",
+      "properties": {
+        "showAuthorCredit": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["showAuthorCredit", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/schools/{schoolUid}": {
+      "schema": { "$ref": "#/entities/SchoolWorkspace" },
+      "description": "Primary school workspace document holding identity, audio settings, and Apps Script/Spreadsheet configuration."
+    },
+    "/schools/{schoolUid}/profileSchedules/{profileId}": {
+      "schema": { "$ref": "#/entities/ProfileScheduleDoc" },
+      "description": "Weekly schedules grouped by profile ID (reguler, ujian, ramadhan) under a school workspace."
+    },
+    "/schools/{schoolUid}/customPresets/{presetId}": {
+      "schema": { "$ref": "#/entities/CustomPresetDoc" },
+      "description": "Custom bilingual announcement presets saved by the school workspace."
+    },
+    "/schools/{schoolUid}/broadcastLogs/{logId}": {
+      "schema": { "$ref": "#/entities/BroadcastLogDoc" },
+      "description": "Historical log of school bell and announcement broadcasts."
+    },
+    "/schoolAccounts/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolAccount" },
+      "description": "School admin account registry managed and confirmed by Master Admin."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppGlobalSettings" },
+      "description": "Global application appearance/credit switches managed exclusively by Master Admin."
+    }
+  }
+}

@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildPlaybackSteps,
+  copyDaySchedule,
+  findPreBellMatch,
+  formatClock24,
+  formatCountdown,
+  getDayKeyFromDate,
+  getSessionStatus,
+  parseBackupPayload,
+  parseTimeToSeconds,
+  shiftDayScheduleTime,
+  shiftTimeString,
+  splitAnnouncementPhrases,
+  validateScheduleFormInput,
+} from './scheduleLogic';
+import type { AudioSettings, ScheduleItem, WeeklySchedule } from '../types/bell';
+
+const baseSettings: AudioSettings = {
+  openingChime: 'westminster',
+  closingChime: 'chime_desc',
+  customOpeningAudioDataUrl: null,
+  customOpeningAudioName: null,
+  customClosingAudioDataUrl: null,
+  customClosingAudioName: null,
+  bellVolume: 0.8,
+  speechVolume: 1,
+  speechRate: 1,
+  speechPitch: 1,
+  voiceGender: 'auto',
+  voiceCharacter: 'energik_pagi',
+  speechEnergy: 'bertenaga',
+  preferredVoiceIdUri: '',
+  preferredVoiceEnUri: '',
+  languageMode: 'bilingual',
+  gapAfterOpeningMs: 600,
+  gapBetweenLanguagesMs: 800,
+  gapBeforeClosingMs: 600,
+  preBellEnabled: true,
+  preBellMinutesBefore: 2,
+  backgroundKeepaliveEnabled: true,
+};
+
+const emptyWeekly: WeeklySchedule = {
+  senin: [],
+  selasa: [],
+  rabu: [],
+  kamis: [],
+  jumat: [],
+  sabtu: [],
+};
+
+test('time parsing, shifting, and countdown formatting work accurately', () => {
+  assert.equal(parseTimeToSeconds('07:30'), 7 * 3600 + 30 * 60);
+  assert.equal(shiftTimeString('07:45', 20), '08:05');
+  assert.equal(shiftTimeString('00:05', -15), '00:00');
+  assert.equal(formatCountdown(3665), '01:01:05');
+  assert.equal(formatCountdown(null), '--:--:--');
+  assert.equal(formatClock24(new Date(2026, 11, 2, 7, 5, 9)), '07:05:09');
+});
+
+test('shiftDayScheduleTime shifts and keeps items sorted chronologically', () => {
+  const items: ScheduleItem[] = [
+    {
+      id: '1',
+      time: '07:00',
+      name: 'Masuk',
+      category: 'masuk',
+      bellTone: 'standar',
+      textId: 'Masuk',
+      textEn: 'Enter',
+      enabled: true,
+    },
+    {
+      id: '2',
+      time: '08:30',
+      name: 'Istirahat',
+      category: 'istirahat',
+      bellTone: 'istirahat',
+      textId: 'Istirahat',
+      textEn: 'Break',
+      enabled: true,
+    },
+  ];
+  const shifted = shiftDayScheduleTime(items, 15);
+  assert.equal(shifted[0].time, '07:15');
+  assert.equal(shifted[1].time, '08:45');
+});
+
+test('getDayKeyFromDate maps weekdays and Sunday correctly', () => {
+  assert.equal(getDayKeyFromDate(new Date(2026, 11, 2, 8, 0, 0)), 'rabu');
+  assert.equal(getDayKeyFromDate(new Date(2026, 11, 6, 8, 0, 0)), null);
+});
+
+test('getSessionStatus identifies active session, next session, and libur profile', () => {
+  const schedules: WeeklySchedule = {
+    ...emptyWeekly,
+    rabu: [
+      {
+        id: '1',
+        time: '07:00',
+        name: 'Jam Pelajaran Ke-1',
+        category: 'masuk',
+        bellTone: 'standar',
+        textId: 'Jam pertama',
+        textEn: 'First period',
+        enabled: true,
+      },
+      {
+        id: '2',
+        time: '07:45',
+        name: 'Jam Pelajaran Ke-2',
+        category: 'pergantian',
+        bellTone: 'pergantian',
+        textId: 'Jam kedua',
+        textEn: 'Second period',
+        enabled: true,
+      },
+    ],
+  };
+
+  const now = new Date(2026, 11, 2, 7, 30, 0);
+  const status = getSessionStatus(now, schedules, 'reguler');
+  assert.equal(status.dayKey, 'rabu');
+  assert.equal(status.activeSession?.id, '1');
+  assert.equal(status.nextSession?.id, '2');
+  assert.equal(status.secondsToNext, 15 * 60);
+
+  const holidayStatus = getSessionStatus(now, schedules, 'libur');
+  assert.equal(holidayStatus.activeSession, null);
+  assert.equal(holidayStatus.nextSession, null);
+});
+
+test('findPreBellMatch triggers exactly minutesBefore scheduled time', () => {
+  const items: ScheduleItem[] = [
+    {
+      id: '1',
+      time: '10:20',
+      name: 'Jam Pelajaran Ke-5',
+      category: 'masuk',
+      bellTone: 'standar',
+      textId: 'Masuk',
+      textEn: 'Enter',
+      enabled: true,
+    },
+  ];
+  const at1018 = new Date(2026, 11, 2, 10, 18, 1);
+  assert.equal(findPreBellMatch(at1018, items, 2)?.id, '1');
+
+  const at1017 = new Date(2026, 11, 2, 10, 17, 1);
+  assert.equal(findPreBellMatch(at1017, items, 2), null);
+});
+
+test('buildPlaybackSteps constructs exact 4-stage bilingual queue with pauses', () => {
+  const steps = buildPlaybackSteps(
+    {
+      title: 'Jam Pelajaran Ke-1',
+      source: 'preview',
+      textId: 'Perhatian, jam pelajaran ke-1 dimulai.',
+      textEn: 'Attention please, the first period begins.',
+      bellTone: 'standar',
+    },
+    baseSettings
+  );
+
+  assert.deepEqual(
+    steps.map((s) => s.stage),
+    [
+      'opening_chime',
+      'pause_after_opening',
+      'speech_id',
+      'pause_between_languages',
+      'speech_en',
+      'pause_before_closing',
+      'closing_chime',
+    ]
+  );
+});
+
+test('copyDaySchedule copies items to target days with new IDs', () => {
+  let seq = 100;
+  const schedules: WeeklySchedule = {
+    ...emptyWeekly,
+    selasa: [
+      {
+        id: 'orig-1',
+        time: '07:00',
+        name: 'Masuk',
+        category: 'masuk',
+        bellTone: 'standar',
+        textId: 'Masuk kelas',
+        textEn: 'Enter class',
+        enabled: true,
+      },
+    ],
+  };
+
+  const updated = copyDaySchedule(
+    schedules,
+    'selasa',
+    ['rabu', 'kamis'],
+    () => `copy-${++seq}`
+  );
+  assert.equal(updated.rabu.length, 1);
+  assert.notEqual(updated.rabu[0].id, 'orig-1');
+});
+
+test('validateScheduleFormInput rejects invalid time or short announcement', () => {
+  const errors = validateScheduleFormInput({
+    time: '99:00',
+    name: 'A',
+    textId: 'Hi',
+    textEn: 'Hi',
+  });
+  assert.ok(errors.time);
+  assert.ok(errors.name);
+});
+
+test('parseBackupPayload validates and rejects malformed JSON', () => {
+  const invalid = parseBackupPayload('{not-json');
+  assert.equal(invalid.ok, false);
+
+  const validJson = JSON.stringify({
+    version: 2,
+    exportedAt: '2026-12-02T00:00:00.000Z',
+    schoolIdentity: { name: 'SMP 1', subtitle: 'Jakarta', logoDataUrl: null },
+    audioSettings: baseSettings,
+    activeProfile: 'ujian',
+    schedules: emptyWeekly,
+  });
+  const valid = parseBackupPayload(validJson);
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.payload.schoolIdentity.name, 'SMP 1');
+    assert.equal(valid.payload.activeProfile, 'ujian');
+  }
+});
+
+test('splitAnnouncementPhrases produces varied energetic pitch and clause pauses', () => {
+  const flat = splitAnnouncementPhrases(
+    'Perhatian, jam pertama dimulai. Tetap semangat belajar.',
+    'normal',
+    1.0,
+    1.0
+  );
+  assert.equal(flat.length, 1);
+  assert.equal(flat[0].pitch, 1.0);
+
+  const expressive = splitAnnouncementPhrases(
+    'Perhatian, jam pertama dimulai. Tetap semangat belajar!',
+    'ekspresif',
+    1.0,
+    1.0
+  );
+  assert.ok(expressive.length >= 2);
+  assert.ok(expressive[0].pitch > 1.0);
+  assert.ok(expressive[0].pauseAfterMs > 0);
+  assert.equal(expressive[expressive.length - 1].pauseAfterMs, 0);
+});
+
+test('manual quick trigger playback strictly uses configured opening and closing audio settings', () => {
+  const customSettings: AudioSettings = {
+    ...baseSettings,
+    openingChime: 'gong_nusantara',
+    closingChime: 'custom',
+    customClosingAudioDataUrl: 'data:audio/mp3;base64,MOCKDATA',
+    languageMode: 'id_only',
+  };
+
+  const steps = buildPlaybackSteps(
+    {
+      title: 'Bel Evakuasi',
+      source: 'manual',
+      textId: 'Peringatan darurat! Harap tetap tenang.',
+      textEn: 'Emergency alert! Please remain calm.',
+    },
+    customSettings
+  );
+
+  assert.equal(steps[0].stage, 'opening_chime');
+  assert.equal(steps[0].chimePreset, 'gong_nusantara');
+  const lastStep = steps[steps.length - 1];
+  assert.equal(lastStep.stage, 'closing_chime');
+  assert.equal(lastStep.chimePreset, 'custom');
+  assert.equal(lastStep.customDataUrl, 'data:audio/mp3;base64,MOCKDATA');
+});
+

@@ -1,0 +1,471 @@
+import {
+  Bell,
+  Building2,
+  Cloud,
+  Database,
+  History,
+  LayoutDashboard,
+  LogOut,
+  MonitorPlay,
+  Palette,
+  Power,
+  School,
+  Sliders,
+  Volume2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import type {
+  AuthSession,
+  CloudSyncState,
+  SchoolIdentity,
+} from '../types/bell';
+import type { AudioSubView } from './AudioSettingsPanel';
+import type { BackupSubView } from './BackupAndIdentityPanel';
+import type { HistorySubView } from './BroadcastHistoryPanel';
+import { PWAInstallButton } from './PWAInstallButton';
+
+export type AppView =
+  | 'display'
+  | 'dashboard'
+  | 'schools'
+  | 'history'
+  | 'audio'
+  | 'appearance'
+  | 'backup';
+
+export type DashboardSubView = 'status_quick' | 'jadwal' | 'studio';
+
+export interface SubMenuItem<T extends string = string> {
+  id: T;
+  label: string;
+}
+
+export const DASHBOARD_SUB_MENUS: SubMenuItem<DashboardSubView>[] = [
+  { id: 'status_quick', label: 'Status & Bel Manual' },
+  { id: 'jadwal', label: 'Jadwal Pelajaran' },
+  { id: 'studio', label: 'Studio Siaran Langsung' },
+];
+
+export const AUDIO_SUB_MENUS: SubMenuItem<AudioSubView>[] = [
+  { id: 'karakter', label: 'Karakter Suara' },
+  { id: 'nada_bel', label: 'Nada Bel & MP3' },
+  { id: 'voice_jeda', label: 'Voice & Jeda' },
+  { id: 'otomasi_audio', label: 'Pra-Bel & Latar' },
+];
+
+export function getHistorySubMenus(isMasterAdmin: boolean): SubMenuItem<HistorySubView>[] {
+  if (isMasterAdmin) {
+    return [
+      { id: 'log_siaran', label: 'Riwayat Siaran' },
+      { id: 'offline_wakelock', label: 'Offline & Wake Lock' },
+    ];
+  }
+  return [{ id: 'log_siaran', label: 'Riwayat Siaran' }];
+}
+
+export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSubView>[] {
+  if (isMasterAdmin) {
+    return [
+      { id: 'cloud_sync', label: 'Firebase & Spreadsheet' },
+      { id: 'identitas', label: 'Identitas Sekolah' },
+      { id: 'json_backup', label: 'Cadangan JSON' },
+      { id: 'reset', label: 'Reset' },
+    ];
+  }
+  return [
+    { id: 'identitas', label: 'Identitas Sekolah' },
+    { id: 'json_backup', label: 'Cadangan JSON' },
+    { id: 'reset', label: 'Reset' },
+  ];
+}
+
+interface SidebarProps {
+  session: AuthSession;
+  pendingSchoolsCount: number;
+  showAuthorCredit: boolean;
+  activeView: AppView;
+  dashboardSubView: DashboardSubView;
+  audioSubView: AudioSubView;
+  historySubView: HistorySubView;
+  backupSubView: BackupSubView;
+  onSelectView: (view: AppView) => void;
+  onSelectDashboardSub: (sub: DashboardSubView) => void;
+  onSelectAudioSub: (sub: AudioSubView) => void;
+  onSelectHistorySub: (sub: HistorySubView) => void;
+  onSelectBackupSub: (sub: BackupSubView) => void;
+  identity: SchoolIdentity;
+  masterEnabled: boolean;
+  onToggleMaster: () => void;
+  audioUnlocked: boolean;
+  isOnline: boolean;
+  swReady: boolean;
+  firestoreState: CloudSyncState;
+  appsScriptState: CloudSyncState;
+  onQuickEditSchool: () => void;
+  onLogout: () => void;
+}
+
+export function Sidebar({
+  session,
+  pendingSchoolsCount,
+  showAuthorCredit,
+  activeView,
+  dashboardSubView,
+  audioSubView,
+  historySubView,
+  backupSubView,
+  onSelectView,
+  onSelectDashboardSub,
+  onSelectAudioSub,
+  onSelectHistorySub,
+  onSelectBackupSub,
+  identity,
+  masterEnabled,
+  onToggleMaster,
+  audioUnlocked,
+  isOnline,
+  swReady,
+  firestoreState,
+  appsScriptState,
+  onQuickEditSchool,
+  onLogout,
+}: SidebarProps) {
+  const isMasterAdmin = session.role === 'master_admin';
+  const historySubMenus = getHistorySubMenus(isMasterAdmin);
+  const backupSubMenus = getBackupSubMenus(isMasterAdmin);
+
+  const navItems: {
+    id: AppView;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badgeCount?: number;
+    subItems?: SubMenuItem[];
+    activeSub?: string;
+    onSelectSub?: (id: string) => void;
+  }[] = [
+    { id: 'display', label: 'Tampilan Utama Bel', icon: MonitorPlay },
+    {
+      id: 'dashboard',
+      label: isMasterAdmin ? 'Dashboard' : 'Jadwal & Studio Siaran',
+      icon: LayoutDashboard,
+      subItems: DASHBOARD_SUB_MENUS,
+      activeSub: dashboardSubView,
+      onSelectSub: (id) => onSelectDashboardSub(id as DashboardSubView),
+    },
+    ...(isMasterAdmin
+      ? [
+          {
+            id: 'schools' as AppView,
+            label: 'Daftar Sekolah',
+            icon: School,
+            badgeCount: pendingSchoolsCount,
+          },
+        ]
+      : []),
+    {
+      id: 'audio',
+      label: 'Pengaturan Audio',
+      icon: Sliders,
+      subItems: AUDIO_SUB_MENUS,
+      activeSub: audioSubView,
+      onSelectSub: (id) => onSelectAudioSub(id as AudioSubView),
+    },
+    {
+      id: 'history',
+      label: isMasterAdmin ? 'Riwayat & Offline' : 'Riwayat Siaran',
+      icon: History,
+      subItems: historySubMenus,
+      activeSub: historySubView,
+      onSelectSub: (id) => onSelectHistorySub(id as HistorySubView),
+    },
+    {
+      id: 'appearance',
+      label: 'Tampilan Aplikasi',
+      icon: Palette,
+    },
+    {
+      id: 'backup',
+      label: isMasterAdmin ? 'Database & Identitas' : 'Identitas & Cadangan',
+      icon: Database,
+      subItems: backupSubMenus,
+      activeSub: backupSubView,
+      onSelectSub: (id) => onSelectBackupSub(id as BackupSubView),
+    },
+  ];
+
+  const anyCloudSynced =
+    firestoreState === 'synced' || appsScriptState === 'synced';
+  const anyCloudSyncing =
+    firestoreState === 'syncing' || appsScriptState === 'syncing';
+
+  return (
+    <aside
+      data-testid="app-sidebar"
+      className="w-full lg:w-64 shrink-0 lg:h-full lg:overflow-y-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between relative z-20"
+    >
+      <div className="p-4 lg:p-5 space-y-3 lg:space-y-4">
+        {/* School Identity + Mobile Master Switch Row */}
+        <div className="flex items-center lg:items-start justify-between gap-3">
+          <div className="flex items-center lg:items-start gap-3 min-w-0">
+            <div className="h-10 w-10 lg:h-11 lg:w-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
+              {identity.logoDataUrl ? (
+                <img
+                  src={identity.logoDataUrl}
+                  alt={`Logo ${identity.name}`}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain p-1"
+                />
+              ) : (
+                <Bell
+                  className="h-5 w-5 text-blue-700 dark:text-sky-400"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
+                {identity.name}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate hidden sm:block">
+                {session.username} · {identity.subtitle || 'Sistem Bel'}
+              </div>
+              <button
+                type="button"
+                onClick={onQuickEditSchool}
+                className="mt-0.5 lg:mt-1 inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-sky-400 hover:underline cursor-pointer"
+              >
+                <Building2 className="h-3 w-3" aria-hidden="true" />
+                Ubah Identitas
+              </button>
+            </div>
+          </div>
+
+          <div className="flex lg:hidden items-center gap-2 shrink-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={masterEnabled}
+              aria-label="Sakelar Utama Otomatis"
+              onClick={onToggleMaster}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                masterEnabled
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <Power className="h-3.5 w-3.5" aria-hidden="true" />
+              {masterEnabled ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              aria-label="Keluar"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop Master Switch ON/OFF */}
+        <div className="hidden lg:block rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Sistem Otomatis
+              </div>
+              <div
+                className={`text-xs font-medium mt-0.5 ${
+                  masterEnabled
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {masterEnabled ? 'Aktif (ON)' : 'Nonaktif (OFF)'}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={masterEnabled}
+              aria-label="Sakelar Utama Sistem Bel Otomatis"
+              onClick={onToggleMaster}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                masterEnabled
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Power className="h-3.5 w-3.5" aria-hidden="true" />
+              {masterEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Links + Nested Sub-Menus */}
+        <nav
+          aria-label="Menu Navigasi Utama"
+          className="flex lg:flex-col gap-1 overflow-x-auto"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <div key={item.id} className="shrink-0">
+                <button
+                  type="button"
+                  data-testid={`nav-${item.id}`}
+                  onClick={() => onSelectView(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 lg:py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-800 dark:text-sky-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 lg:gap-3 min-w-0">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active
+                          ? 'text-blue-700 dark:text-sky-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+
+                  {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                    <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      {item.badgeCount}
+                    </span>
+                  )}
+                </button>
+
+                {active && item.subItems && item.onSelectSub && (
+                  <div className="hidden lg:flex flex-col gap-0.5 mt-1 ml-5 pl-3 border-l border-slate-200 dark:border-slate-800">
+                    {item.subItems.map((sub) => {
+                      const subActive = item.activeSub === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => item.onSelectSub?.(sub.id)}
+                          className={`text-left rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            subActive
+                              ? 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 font-semibold'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {sub.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </nav>
+
+        {/* Mobile Menu Bar Bottom Credit */}
+        {showAuthorCredit && (
+          <div className="lg:hidden pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 text-center">
+            Application Created By: Tamtowi Yahya
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Status, Sync, Logout & Conditional Author Credit Footer */}
+      <div className="hidden lg:block p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div
+          className={`flex items-center gap-2 text-xs font-medium ${
+            audioUnlocked
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-blue-700 dark:text-sky-400'
+          }`}
+        >
+          <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {audioUnlocked ? 'Audio Browser Otomatis Aktif' : 'Audio Browser Siaga'}
+          </span>
+        </div>
+
+        <div
+          className={`flex items-center gap-2 text-xs font-medium ${
+            isOnline
+              ? 'text-slate-600 dark:text-slate-400'
+              : 'text-amber-700 dark:text-amber-400'
+          }`}
+        >
+          {isOnline ? (
+            <Wifi
+              className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+          ) : (
+            <WifiOff
+              className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
+          )}
+          <span>
+            {!isOnline
+              ? 'Mode Offline Aktif'
+              : swReady
+              ? 'Siap Offline (PWA)'
+              : 'Online'}
+          </span>
+        </div>
+
+        {isMasterAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              onSelectView('backup');
+              onSelectBackupSub('cloud_sync');
+            }}
+            className={`w-full flex items-center gap-2 text-xs font-medium text-left hover:underline cursor-pointer ${
+              anyCloudSyncing
+                ? 'text-blue-700 dark:text-sky-400'
+                : anyCloudSynced
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {anyCloudSyncing
+                ? 'Sinkronisasi Cloud...'
+                : anyCloudSynced
+                ? 'DB Cloud Tersinkron'
+                : 'Atur DB Cloud / Sheet'}
+            </span>
+          </button>
+        )}
+
+        <PWAInstallButton compact />
+
+        <button
+          type="button"
+          data-testid="logout-btn"
+          onClick={onLogout}
+          className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 dark:hover:text-red-300 transition-colors cursor-pointer"
+        >
+          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+          Keluar Akun
+        </button>
+
+        {showAuthorCredit && (
+          <div
+            data-testid="author-credit"
+            className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400 leading-snug"
+          >
+            Application Created By: Tamtowi Yahya
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

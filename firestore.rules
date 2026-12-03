@@ -1,0 +1,469 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'yahya.tamtowi@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(schoolUid) {
+      return isVerified() && request.auth.uid == schoolUid;
+    }
+
+    function isValidDayList(dayList) {
+      return dayList is list &&
+        dayList.size() <= 40 &&
+        (dayList.size() == 0 || dayList[0] is map);
+    }
+
+    function isValidAudioSettings(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll([
+          'openingChime',
+          'closingChime',
+          'bellVolume',
+          'speechVolume',
+          'speechRate',
+          'speechPitch',
+          'voiceGender',
+          'voiceCharacter',
+          'speechEnergy',
+          'languageMode',
+          'gapAfterOpeningMs',
+          'gapBetweenLanguagesMs',
+          'gapBeforeClosingMs',
+          'preBellEnabled',
+          'preBellMinutesBefore',
+          'backgroundKeepaliveEnabled'
+        ]) &&
+        cfg.keys().hasOnly([
+          'openingChime',
+          'closingChime',
+          'customOpeningAudioName',
+          'customClosingAudioName',
+          'bellVolume',
+          'speechVolume',
+          'speechRate',
+          'speechPitch',
+          'voiceGender',
+          'voiceCharacter',
+          'speechEnergy',
+          'preferredVoiceIdUri',
+          'preferredVoiceEnUri',
+          'languageMode',
+          'gapAfterOpeningMs',
+          'gapBetweenLanguagesMs',
+          'gapBeforeClosingMs',
+          'preBellEnabled',
+          'preBellMinutesBefore',
+          'backgroundKeepaliveEnabled'
+        ]) &&
+        cfg.openingChime is string && cfg.openingChime.size() >= 1 && cfg.openingChime.size() <= 40 &&
+        cfg.closingChime is string && cfg.closingChime.size() >= 1 && cfg.closingChime.size() <= 40 &&
+        (!('customOpeningAudioName' in cfg) || cfg.customOpeningAudioName == null || (cfg.customOpeningAudioName is string && cfg.customOpeningAudioName.size() <= 160)) &&
+        (!('customClosingAudioName' in cfg) || cfg.customClosingAudioName == null || (cfg.customClosingAudioName is string && cfg.customClosingAudioName.size() <= 160)) &&
+        (!('preferredVoiceIdUri' in cfg) || (cfg.preferredVoiceIdUri is string && cfg.preferredVoiceIdUri.size() <= 200)) &&
+        (!('preferredVoiceEnUri' in cfg) || (cfg.preferredVoiceEnUri is string && cfg.preferredVoiceEnUri.size() <= 200)) &&
+        cfg.bellVolume is number && cfg.bellVolume >= 0 && cfg.bellVolume <= 1 &&
+        cfg.speechVolume is number && cfg.speechVolume >= 0 && cfg.speechVolume <= 1 &&
+        cfg.speechRate is number && cfg.speechRate >= 0.5 && cfg.speechRate <= 1.6 &&
+        cfg.speechPitch is number && cfg.speechPitch >= 0.5 && cfg.speechPitch <= 1.6 &&
+        cfg.voiceGender in ['auto', 'female', 'male'] &&
+        cfg.voiceCharacter is string && cfg.voiceCharacter.size() <= 40 &&
+        cfg.speechEnergy in ['normal', 'bertenaga', 'ekspresif'] &&
+        cfg.languageMode in ['bilingual', 'id_only', 'en_only'] &&
+        cfg.gapAfterOpeningMs is int && cfg.gapAfterOpeningMs >= 0 && cfg.gapAfterOpeningMs <= 5000 &&
+        cfg.gapBetweenLanguagesMs is int && cfg.gapBetweenLanguagesMs >= 0 && cfg.gapBetweenLanguagesMs <= 5000 &&
+        cfg.gapBeforeClosingMs is int && cfg.gapBeforeClosingMs >= 0 && cfg.gapBeforeClosingMs <= 5000 &&
+        cfg.preBellEnabled is bool &&
+        cfg.preBellMinutesBefore is int && cfg.preBellMinutesBefore >= 1 && cfg.preBellMinutesBefore <= 15 &&
+        cfg.backgroundKeepaliveEnabled is bool;
+    }
+
+    function isValidSchoolWorkspace(data, schoolUid) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'schoolName',
+          'schoolSubtitle',
+          'activeProfile',
+          'masterEnabled',
+          'audioSettings',
+          'appsScriptUrl',
+          'spreadsheetUrl',
+          'autoSyncEnabled',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'schoolName',
+          'schoolSubtitle',
+          'activeProfile',
+          'masterEnabled',
+          'audioSettings',
+          'appsScriptUrl',
+          'spreadsheetUrl',
+          'autoSyncEnabled',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == schoolUid &&
+        isValidId(data.ownerUid) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120 &&
+        data.schoolSubtitle is string && data.schoolSubtitle.size() <= 160 &&
+        data.activeProfile in ['reguler', 'ujian', 'ramadhan', 'libur'] &&
+        data.masterEnabled is bool &&
+        isValidAudioSettings(data.audioSettings) &&
+        data.appsScriptUrl is string && data.appsScriptUrl.size() <= 400 &&
+        data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 400 &&
+        data.autoSyncEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProfileSchedule(data, schoolUid, profileId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'profileId',
+          'senin',
+          'selasa',
+          'rabu',
+          'kamis',
+          'jumat',
+          'sabtu',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'profileId',
+          'senin',
+          'selasa',
+          'rabu',
+          'kamis',
+          'jumat',
+          'sabtu',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == schoolUid &&
+        data.profileId is string && data.profileId == profileId &&
+        data.profileId in ['reguler', 'ujian', 'ramadhan'] &&
+        isValidDayList(data.senin) &&
+        isValidDayList(data.selasa) &&
+        isValidDayList(data.rabu) &&
+        isValidDayList(data.kamis) &&
+        isValidDayList(data.jumat) &&
+        isValidDayList(data.sabtu) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomPreset(data, schoolUid) {
+      return data.keys().hasAll(['ownerUid', 'title', 'textId', 'textEn', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'title', 'textId', 'textEn', 'createdAt']) &&
+        data.ownerUid is string && data.ownerUid == schoolUid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.textId is string && data.textId.size() >= 1 && data.textId.size() <= 1000 &&
+        data.textEn is string && data.textEn.size() >= 1 && data.textEn.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBroadcastLog(data, schoolUid) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'timeLabel',
+          'title',
+          'source',
+          'languageMode',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'timeLabel',
+          'title',
+          'source',
+          'languageMode',
+          'status',
+          'createdAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == schoolUid &&
+        data.timeLabel is string && data.timeLabel.size() >= 5 && data.timeLabel.size() <= 12 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.source in ['schedule', 'preview', 'manual', 'paging', 'pre_bell'] &&
+        data.languageMode in ['bilingual', 'id_only', 'en_only'] &&
+        data.status in ['Selesai', 'Dihentikan'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSchoolAccount(data, schoolId) {
+      return data.keys().hasAll([
+          'id',
+          'username',
+          'schoolName',
+          'npsn',
+          'email',
+          'phone',
+          'passwordHash',
+          'status',
+          'role',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'username',
+          'schoolName',
+          'npsn',
+          'email',
+          'phone',
+          'passwordHash',
+          'status',
+          'role',
+          'ownerUid',
+          'approvedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id == schoolId &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-z0-9_]+$') &&
+        data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 140 &&
+        data.npsn is string && data.npsn.matches('^[0-9]{8}$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
+        data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.role == 'school_admin' &&
+        (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+        (!('approvedAt' in data) || data.approvedAt == null || (data.approvedAt is string && data.approvedAt.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppGlobalSettings(data) {
+      return data.keys().hasAll(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
+        data.showAuthorCredit is bool &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    // Master Gate helper for subcollections
+    function ownsParentSchool(schoolUid) {
+      return exists(/databases/$(database)/documents/schools/$(schoolUid)) &&
+        get(/databases/$(database)/documents/schools/$(schoolUid)).data.ownerUid == request.auth.uid;
+    }
+
+    match /schools/{schoolUid} {
+      allow get: if isValidId(schoolUid) && (isOwner(schoolUid) || isAdmin());
+      allow list: if isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(schoolUid) &&
+        isVerified() &&
+        isValidSchoolWorkspace(incoming(), schoolUid) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(schoolUid) &&
+        isVerified() &&
+        isValidSchoolWorkspace(incoming(), schoolUid) &&
+        (isOwner(schoolUid) || isAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'schoolName',
+            'schoolSubtitle',
+            'activeProfile',
+            'masterEnabled',
+            'audioSettings',
+            'appsScriptUrl',
+            'spreadsheetUrl',
+            'autoSyncEnabled',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(schoolUid) && (isOwner(schoolUid) || isAdmin());
+
+      match /profileSchedules/{profileId} {
+        allow get: if isValidId(schoolUid) && isValidId(profileId) && (isOwner(schoolUid) || isAdmin());
+        allow list: if isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isValidId(schoolUid) && isValidId(profileId) &&
+          isVerified() &&
+          isValidProfileSchedule(incoming(), schoolUid, profileId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentSchool(schoolUid);
+
+        allow update: if isValidId(schoolUid) && isValidId(profileId) &&
+          isVerified() &&
+          isValidProfileSchedule(incoming(), schoolUid, profileId) &&
+          (isOwner(schoolUid) || isAdmin()) &&
+          ownsParentSchool(schoolUid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().profileId == existing().profileId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'senin',
+              'selasa',
+              'rabu',
+              'kamis',
+              'jumat',
+              'sabtu',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(schoolUid) && isValidId(profileId) && (isOwner(schoolUid) || isAdmin());
+      }
+
+      match /customPresets/{presetId} {
+        allow get: if isValidId(schoolUid) && isValidId(presetId) && (isOwner(schoolUid) || isAdmin());
+        allow list: if isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isValidId(schoolUid) && isValidId(presetId) &&
+          isVerified() &&
+          isValidCustomPreset(incoming(), schoolUid) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          ownsParentSchool(schoolUid);
+
+        allow update: if isValidId(schoolUid) && isValidId(presetId) &&
+          isVerified() &&
+          isValidCustomPreset(incoming(), schoolUid) &&
+          (isOwner(schoolUid) || isAdmin()) &&
+          ownsParentSchool(schoolUid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'textId', 'textEn'])
+          );
+
+        allow delete: if isValidId(schoolUid) && isValidId(presetId) && (isOwner(schoolUid) || isAdmin());
+      }
+
+      match /broadcastLogs/{logId} {
+        allow get: if isValidId(schoolUid) && isValidId(logId) && (isOwner(schoolUid) || isAdmin());
+        allow list: if isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isValidId(schoolUid) && isValidId(logId) &&
+          isVerified() &&
+          isValidBroadcastLog(incoming(), schoolUid) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          ownsParentSchool(schoolUid);
+
+        allow update: if false;
+        allow delete: if isValidId(schoolUid) && isValidId(logId) && (isOwner(schoolUid) || isAdmin());
+      }
+    }
+
+    match /schoolAccounts/{schoolId} {
+      allow get: if isValidId(schoolId) && (
+        isAdmin() ||
+        (isVerified() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        existing().ownerUid == request.auth.uid
+      );
+
+      allow create: if isValidId(schoolId) &&
+        isVerified() &&
+        isValidSchoolAccount(incoming(), schoolId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().role == 'school_admin'
+          )
+        );
+
+      allow update: if isValidId(schoolId) &&
+        isVerified() &&
+        isValidSchoolAccount(incoming(), schoolId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().status == existing().status &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolName',
+              'email',
+              'phone',
+              'passwordHash',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(schoolId) && isAdmin();
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if isVerified();
+
+      allow create: if isValidId(settingId) &&
+        isAdmin() &&
+        isValidAppGlobalSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId) &&
+        isAdmin() &&
+        isValidAppGlobalSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+  }
+}
