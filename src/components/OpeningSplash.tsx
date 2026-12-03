@@ -63,7 +63,10 @@ export function OpeningSplash({
             void audioEngine.playChimePreview(
               resolvedPreset,
               resolvedCustomUrl,
-              audioSettings.bellVolume
+              audioSettings.bellVolume,
+              resolvedPreset === 'custom_notes'
+                ? audioSettings.customOpeningNotes
+                : undefined
             );
           }
         }
@@ -122,7 +125,10 @@ export function OpeningSplash({
         void audioEngine.playChimePreview(
           resolvedPreset,
           resolvedCustomUrl,
-          audioSettings.bellVolume
+          audioSettings.bellVolume,
+          resolvedPreset === 'custom_notes'
+            ? audioSettings.customOpeningNotes
+            : undefined
         );
       }
     }
@@ -212,7 +218,9 @@ export function OpeningSplash({
           </button>
           <button
             type="button"
-            onClick={() => finishSplash(false)}
+            onClick={() => {
+              void audioEngine.unlock().then((ok) => finishSplash(ok));
+            }}
             className="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-300 hover:bg-white/10 transition-colors cursor-pointer"
           >
             Lewati

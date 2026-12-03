@@ -77,9 +77,11 @@ import {
   copyDaySchedule,
   findPreBellMatch,
   formatClock24,
+  formatPreBellAnnouncement,
   formatTimeHM,
   getDayKeyFromDate,
   getSessionStatus,
+  resolvePreBellSoundConfig,
   shiftDayScheduleTime,
   sortScheduleItems,
 } from './utils/scheduleLogic';
@@ -359,6 +361,11 @@ export default function App() {
   const suppressCloudPushRef = useRef<boolean>(false);
   const cloudHydratedRef = useRef<boolean>(false);
   const hydratedScopeRef = useRef<string>(initialScope);
+  const intentionalLogoutRef = useRef<boolean>(false);
+  const syncedSchoolSigsRef = useRef<Map<string, string>>(new Map());
+  const authSessionRef = useRef<AuthSession | null>(authSession);
+  authSessionRef.current = authSession;
+  const handleLoginSuccessRef = useRef<(session: AuthSession) => void>(() => {});
 
   const scopeKey = getScopeKey(authSession);
   const isMasterAdmin = authSession?.role === 'master_admin';
@@ -714,6 +721,23 @@ export default function App() {
 
       setFirebaseUid(user.uid);
 
+      // Fallback session restore on mobile/tablet if Google OAuth redirect returned without getRedirectResult()
+      if (!authSessionRef.current && !intentionalLogoutRef.current) {
+        window.setTimeout(() => {
+          if (!authSessionRef.current && !intentionalLogoutRef.current) {
+            handleLoginSuccessRef.current({
+              role: 'master_admin',
+              userId: user.uid,
+              username: user.email ?? 'admin',
+              email: user.email ?? '',
+              schoolName: 'Pusat Kontrol Sistem Bel',
+              loggedInAt: new Date().toISOString(),
+            });
+          }
+        }, 120);
+        return;
+      }
+
       // Only hydrate Master Admin's workspace if the active app session is Master Admin
       if (authSession?.role !== 'master_admin') {
         return;
@@ -881,6 +905,24 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authSession?.role]);
+
+  // Keep Firestore schoolAccounts + schoolAuthLookup in sync whenever Master Admin has accounts loaded/changed
+  useEffect(() => {
+    if (!isMasterAdmin || !firebaseUid || !isOnline || !syncConfig.autoSyncEnabled) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      for (const acc of schoolAccounts) {
+        const sig = `${acc.username}|${acc.status}|${acc.passwordHash}|${acc.email}|${acc.schoolName}|${acc.updatedAt}`;
+        if (syncedSchoolSigsRef.current.get(acc.id) === sig) continue;
+        syncedSchoolSigsRef.current.set(acc.id, sig);
+        void pushSchoolAccountToFirestore(acc).catch(() => {
+          syncedSchoolSigsRef.current.delete(acc.id);
+        });
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [isMasterAdmin, firebaseUid, isOnline, syncConfig.autoSyncEnabled, schoolAccounts]);
 
   // Automatic Debounced Sync -> Firebase Firestore (Master Admin ONLY)
   useEffect(() => {
@@ -1260,14 +1302,14 @@ export default function App() {
     async (newAccount: SchoolAccount) => {
       setSchoolAccounts((prev) => [newAccount, ...prev]);
       const resolvedUrl = await resolveActiveAppsScriptUrl();
-      if (isValidAppsScriptUrl(resolvedUrl)) {
-        void registerSchoolToAppsScript(resolvedUrl, newAccount);
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        await registerSchoolToAppsScript(resolvedUrl, newAccount).catch(() => {});
       }
       if (firebaseUid && isMasterAdmin) {
         void pushSchoolAccountToFirestore(newAccount).catch(() => {});
       }
     },
-    [resolveActiveAppsScriptUrl, firebaseUid, isMasterAdmin]
+    [resolveActiveAppsScriptUrl, isOnline, firebaseUid, isMasterAdmin]
   );
 
   const handleSyncAccountsLookup = useCallback(
@@ -1410,6 +1452,15 @@ export default function App() {
 
   const handleLoginSuccess = useCallback(
     (session: AuthSession) => {
+      if (
+        authSessionRef.current &&
+        authSessionRef.current.role === session.role &&
+        authSessionRef.current.userId === session.userId
+      ) {
+        return;
+      }
+
+      intentionalLogoutRef.current = false;
       const nextScope = getScopeKey(session);
       const fallbackName =
         session.role === 'school_admin' ? session.schoolName : undefined;
@@ -1451,7 +1502,10 @@ export default function App() {
             void audioEngine.playChimePreview(
               chimePreset,
               chimeUrl,
-              scopedAudio.bellVolume
+              scopedAudio.bellVolume,
+              chimePreset === 'custom_notes'
+                ? scopedAudio.customOpeningNotes
+                : undefined
             );
           }
         }
@@ -1463,6 +1517,7 @@ export default function App() {
     },
     [hydrateWorkspaceForScope, openingSound.dataUrl, openingSound.preset, recordSchoolActivity]
   );
+  handleLoginSuccessRef.current = handleLoginSuccess;
 
   // Consume Google OAuth redirect login result on mobile/tablet browsers
   useEffect(() => {
@@ -1511,6 +1566,7 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
+    intentionalLogoutRef.current = true;
     setAuthTransition({ mode: 'logout' });
     audioEngine.stop();
     exitAppFullscreen();
@@ -1536,6 +1592,9 @@ export default function App() {
       hydrateWorkspaceForScope('master');
       setActiveView('dashboard');
       setAuthTransition(null);
+      window.setTimeout(() => {
+        intentionalLogoutRef.current = false;
+      }, 600);
     }, 850);
   }, [authSession, exitAppFullscreen, hydrateWorkspaceForScope, recordSchoolActivity]);
 
@@ -1849,23 +1908,52 @@ export default function App() {
         const preKey = `${scopeKey}_${dateStamp}_${activeProfile}_${dayKey}_pre_${preMatch.id}`;
         if (lastPreBellRef.current !== preKey) {
           lastPreBellRef.current = preKey;
-          setPlaybackStage('opening_chime');
-          setPlaybackTitle(`Pra-Bel: ${preMatch.name}`);
-          void audioEngine
-            .playChimePreview(
-              'pre_bell_ping',
-              null,
-              settingsRef.current.bellVolume * 0.85
-            )
-            .then(() => {
-              setPlaybackStage('idle');
-              setPlaybackTitle('');
-              appendLog(
-                `Pra-Bel ${settingsRef.current.preBellMinutesBefore} mnt sebelum ${preMatch.name}`,
-                'pre_bell',
-                'Selesai'
-              );
+          const preCfg = resolvePreBellSoundConfig(settingsRef.current);
+          const preTitle = `Pra-Bel ${settingsRef.current.preBellMinutesBefore} mnt sebelum ${preMatch.name}`;
+          if (settingsRef.current.preBellSpeakEnabled) {
+            const rawId =
+              settingsRef.current.preBellCustomTextId?.trim() ||
+              DEFAULT_AUDIO_SETTINGS.preBellCustomTextId ||
+              'Perhatian, {menit} menit lagi memasuki {sesi}.';
+            const rawEn =
+              settingsRef.current.preBellCustomTextEn?.trim() ||
+              DEFAULT_AUDIO_SETTINGS.preBellCustomTextEn ||
+              'Attention please, {minutes} minutes remaining until {session}.';
+            void triggerPlayback({
+              title: preTitle,
+              source: 'pre_bell',
+              textId: formatPreBellAnnouncement(
+                rawId,
+                settingsRef.current.preBellMinutesBefore,
+                preMatch.name
+              ),
+              textEn: formatPreBellAnnouncement(
+                rawEn,
+                settingsRef.current.preBellMinutesBefore,
+                preMatch.name
+              ),
+              openingChimeOverride: preCfg.preset,
+              customOpeningDataUrlOverride: preCfg.customDataUrl,
+              customOpeningNotesOverride: preCfg.customNotes,
+              bellVolumeOverride: preCfg.volume,
+              skipClosingChime: true,
             });
+          } else {
+            setPlaybackStage('opening_chime');
+            setPlaybackTitle(`Pra-Bel: ${preMatch.name}`);
+            void audioEngine
+              .playChimePreview(
+                preCfg.preset,
+                preCfg.customDataUrl,
+                preCfg.volume,
+                preCfg.customNotes
+              )
+              .then(() => {
+                setPlaybackStage('idle');
+                setPlaybackTitle('');
+                appendLog(preTitle, 'pre_bell', 'Selesai');
+              });
+          }
         }
       }
     }
@@ -1974,7 +2062,9 @@ export default function App() {
 
   const handlePreviewChime = async (
     preset: ChimePresetId,
-    customDataUrl: string | null
+    customDataUrl: string | null,
+    customNotes?: import('./types/bell').CustomBellNote[],
+    volumeOverride?: number
   ) => {
     await audioEngine.unlock();
     setAudioUnlocked(true);
@@ -1983,7 +2073,8 @@ export default function App() {
     await audioEngine.playChimePreview(
       preset,
       customDataUrl,
-      audioSettings.bellVolume
+      typeof volumeOverride === 'number' ? volumeOverride : audioSettings.bellVolume,
+      customNotes
     );
     setPlaybackStage('idle');
     setPlaybackTitle('');
@@ -2232,7 +2323,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row relative">
+    <div className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row relative">
       <BackgroundAccentLayer
         accent={appearance.bgAccent}
         isDark={themeMeta.isDark}
@@ -2291,23 +2382,23 @@ export default function App() {
       {/* Right Column: Fixed Header/Sub-Menu + Independently Scrollable Page Viewport */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative z-10">
         {/* Top Bar Contract */}
-        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2.5 sm:py-4 flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="min-w-0">
-            <h1 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+            <h1 className="text-sm sm:text-xl font-bold text-slate-900 dark:text-white truncate">
               {viewTitle}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 max-w-full min-w-0 flex-wrap justify-start sm:justify-end">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 max-w-full min-w-0 flex-wrap justify-start sm:justify-end">
             {!isOnline && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
                 Mode Offline
               </span>
             )}
 
             {!isMasterAdmin && backgroundKeepaliveActive && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
                 <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                 Latar Belakang Aktif
               </span>
@@ -2319,7 +2410,7 @@ export default function App() {
                 data-testid="header-mute-bell-btn"
                 aria-pressed={Boolean(audioSettings.bellSoundMuted)}
                 onClick={handleToggleBellMuted}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   audioSettings.bellSoundMuted
                     ? 'bg-amber-600 text-white hover:bg-amber-700'
                     : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
@@ -2328,12 +2419,14 @@ export default function App() {
                 {audioSettings.bellSoundMuted ? (
                   <>
                     <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Suara Bel Nonaktif</span>
+                    <span className="sm:hidden">Bel Nonaktif</span>
+                    <span className="hidden sm:inline">Suara Bel Nonaktif</span>
                   </>
                 ) : (
                   <>
                     <VolumeX className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                    <span>Nonaktifkan Suara Bel</span>
+                    <span className="sm:hidden">Bisukan Bel</span>
+                    <span className="hidden sm:inline">Nonaktifkan Suara Bel</span>
                   </>
                 )}
               </button>
@@ -2344,22 +2437,24 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleStopAudio}
-                  className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 rounded-lg bg-red-600 px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-semibold text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  Hentikan Audio (Stop)
+                  <span className="sm:hidden">Stop Audio</span>
+                  <span className="hidden sm:inline">Hentikan Audio (Stop)</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => handleSelectView('display')}
-                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-sky-500 dark:text-slate-950 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 rounded-lg bg-slate-900 dark:bg-sky-500 dark:text-slate-950 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-sm font-semibold text-white hover:bg-slate-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Maximize2
                     className="h-3.5 w-3.5 text-sky-400 dark:text-slate-950"
                     aria-hidden="true"
                   />
-                  <span>Tampilan Utama Bel (Fullscreen)</span>
+                  <span className="sm:hidden">Layar Bel</span>
+                  <span className="hidden sm:inline">Tampilan Utama Bel (Fullscreen)</span>
                 </button>
               ))}
           </div>
@@ -2559,11 +2654,11 @@ export default function App() {
           </div>
         </main>
 
-        {/* Fixed 1-Line Mobile & Tablet Footer Author Credit */}
+        {/* Fixed 1-Line Mobile Footer Author Credit */}
         {showAuthorCredit && (
           <footer
             data-testid="mobile-author-credit"
-            className="lg:hidden shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3 py-1.5 text-center text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap tracking-tight overflow-hidden text-ellipsis"
+            className="md:hidden shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3 py-1.5 text-center text-[10px] sm:text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap tracking-tight overflow-hidden text-ellipsis"
           >
             Application Created By: Tamtowi Yahya
           </footer>

@@ -35,6 +35,7 @@ import type {
   BroadcastLogEntry,
   ChimePresetId,
   CustomAnnouncementPreset,
+  CustomBellNote,
   GlobalAppSettings,
   ProfileSchedulesMap,
   ScheduleProfileId,
@@ -158,19 +159,6 @@ function isInsideIframe(): boolean {
   }
 }
 
-function isMobileOrStandaloneBrowser(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return false;
-  }
-  const standalone =
-    window.matchMedia?.('(display-mode: standalone)')?.matches ||
-    Boolean((navigator as unknown as { standalone?: boolean }).standalone);
-  const ua = navigator.userAgent || '';
-  const isMobileUa =
-    /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(ua);
-  return standalone || isMobileUa;
-}
-
 export async function consumeGoogleRedirectResult(): Promise<User | null> {
   const result = await getRedirectResult(auth);
   return result?.user ?? null;
@@ -183,12 +171,8 @@ export async function signInWithGoogleOnce(): Promise<{
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  // Note: Do NOT await setPersistence right before signInWithPopup/Redirect so mobile click gesture activation stays intact.
-  if (!isInsideIframe() && isMobileOrStandaloneBrowser()) {
-    await signInWithRedirect(auth, provider);
-    return { user: null, redirected: true };
-  }
-
+  // Always prefer signInWithPopup inside click activation first (works across Android Chrome & iOS Safari
+  // without losing OAuth state to third-party storage partitioning on cross-origin domains like netlify.app).
   try {
     const cred = await signInWithPopup(auth, provider);
     return { user: cred.user, redirected: false };
@@ -220,6 +204,24 @@ function clampString(value: string | null | undefined, maxLen: number): string {
   return String(value ?? '').slice(0, maxLen);
 }
 
+function sanitizeCustomNotes(notes: CustomBellNote[] | undefined) {
+  if (!Array.isArray(notes)) return [];
+  return notes.slice(0, 16).map((note, idx) => ({
+    id: clampString(note.id || `note-${idx + 1}`, 64),
+    noteName: clampString(note.noteName || 'C5', 40),
+    freq: Math.max(110, Math.min(2200, Number(note.freq) || 523.25)),
+    startOffsetSec: Math.max(0, Math.min(10, Number(note.startOffsetSec) || 0)),
+    durationSec: Math.max(0.12, Math.min(4, Number(note.durationSec) || 0.7)),
+    waveform:
+      note.waveform === 'triangle' ||
+      note.waveform === 'square' ||
+      note.waveform === 'sawtooth'
+        ? note.waveform
+        : 'sine',
+    gainScale: Math.max(0.1, Math.min(1.1, Number(note.gainScale) || 0.9)),
+  }));
+}
+
 export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
   return {
     openingChime: clampString(settings.openingChime || 'westminster', 40),
@@ -230,6 +232,12 @@ export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
     customClosingAudioName: settings.customClosingAudioName
       ? clampString(settings.customClosingAudioName, 160)
       : null,
+    ...(Array.isArray(settings.customOpeningNotes)
+      ? { customOpeningNotes: sanitizeCustomNotes(settings.customOpeningNotes) }
+      : {}),
+    ...(Array.isArray(settings.customClosingNotes)
+      ? { customClosingNotes: sanitizeCustomNotes(settings.customClosingNotes) }
+      : {}),
     bellVolume: Math.max(0, Math.min(1, Number(settings.bellVolume) || 0)),
     bellSoundMuted: Boolean(settings.bellSoundMuted),
     speechVolume: Math.max(0, Math.min(1, Number(settings.speechVolume) || 0)),
@@ -256,8 +264,27 @@ export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
     preBellEnabled: Boolean(settings.preBellEnabled),
     preBellMinutesBefore: Math.max(
       1,
-      Math.min(15, Math.round(settings.preBellMinutesBefore ?? 2))
+      Math.min(30, Math.round(settings.preBellMinutesBefore ?? 2))
     ),
+    preBellChime: clampString(settings.preBellChime || 'pre_bell_ping', 40),
+    preBellVolume: Math.max(
+      0,
+      Math.min(
+        1,
+        typeof settings.preBellVolume === 'number'
+          ? settings.preBellVolume
+          : 0.75
+      )
+    ),
+    customPreBellAudioName: settings.customPreBellAudioName
+      ? clampString(settings.customPreBellAudioName, 160)
+      : null,
+    ...(Array.isArray(settings.customPreBellNotes)
+      ? { customPreBellNotes: sanitizeCustomNotes(settings.customPreBellNotes) }
+      : {}),
+    preBellSpeakEnabled: Boolean(settings.preBellSpeakEnabled),
+    preBellCustomTextId: clampString(settings.preBellCustomTextId ?? '', 400),
+    preBellCustomTextEn: clampString(settings.preBellCustomTextEn ?? '', 400),
     backgroundKeepaliveEnabled: Boolean(
       settings.backgroundKeepaliveEnabled ?? true
     ),
@@ -588,7 +615,8 @@ export async function fetchSchoolAuthLookupFromFirestore(
 
   for (const key of candidateKeys) {
     try {
-      const snap = await getDoc(doc(db, 'schoolAuthLookup', key));
+      const ref = doc(db, 'schoolAuthLookup', key);
+      const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
       if (snap.exists()) {
         const d = snap.data();
         if (
@@ -823,7 +851,8 @@ export async function fetchGlobalSettingsFromFirestore(): Promise<
   Partial<GlobalAppSettings> | null
 > {
   try {
-    const snap = await getDoc(doc(db, 'appSettings', 'global'));
+    const ref = doc(db, 'appSettings', 'global');
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
     if (!snap.exists()) return null;
     return mapGlobalSettingsDoc(snap.data() as Record<string, unknown>);
   } catch {

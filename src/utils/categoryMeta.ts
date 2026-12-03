@@ -70,8 +70,14 @@ export const CHIME_PRESET_LABELS: Record<ChimePresetId, string> = {
   fanfare_ceremony: 'Fanfare Semangat Pagi (4 Nada Tegap)',
   digital_beeps: 'Bip Digital Presisi (3 Nada Ujian/Lab)',
   emergency_pulse: 'Sinyal Darurat (Evakuasi)',
-  pre_bell_ping: 'Nada Pra-Bel Lembut (2 Nada)',
+  pre_bell_ping: 'Pra-Bel Klasik (2 Nada Lembut)',
+  pre_bell_chime_3: 'Pra-Bel Harmoni (3 Nada Lembut)',
+  pre_bell_harp: 'Pra-Bel Harpa Tenang (4 Nada)',
+  pre_bell_xylophone: 'Pra-Bel Silofon Ceria (3 Ketuk)',
+  pre_bell_pulse_soft: 'Pra-Bel Bip Persiapan (2x Halus)',
+  pre_bell_gong_soft: 'Pra-Bel Genta Tenang (1 Nada Gema)',
   custom: 'Audio MP3/WAV Kustom (Unggahan)',
+  custom_notes: 'Nada Buatan Sendiri (Editor Not)',
 };
 
 export const VOICE_CHARACTER_META: Record<

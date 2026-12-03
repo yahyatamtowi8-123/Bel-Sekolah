@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { Languages, RefreshCw, X } from 'lucide-react';
 import type {
   ScheduleItem,
   SessionBellTone,
@@ -9,6 +9,7 @@ import {
   BELL_TONE_LABELS,
   CATEGORY_META,
 } from '../utils/categoryMeta';
+import { translateIdToEn } from '../utils/idToEnTranslator';
 import {
   VALID_BELL_TONES,
   VALID_CATEGORIES,
@@ -36,6 +37,7 @@ export function ScheduleFormModal({
   const [bellTone, setBellTone] = useState<SessionBellTone>('standar');
   const [textId, setTextId] = useState('');
   const [textEn, setTextEn] = useState('');
+  const [autoTranslate, setAutoTranslate] = useState(true);
   const [enabled, setEnabled] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -48,24 +50,53 @@ export function ScheduleFormModal({
       setBellTone(initialItem.bellTone);
       setTextId(initialItem.textId);
       setTextEn(initialItem.textEn);
+      setAutoTranslate(true);
       setEnabled(initialItem.enabled);
     } else {
+      const defaultId =
+        'Perhatian, saatnya jam pelajaran berikutnya akan segera dimulai. Kepada seluruh siswa diharapkan masuk ke dalam kelas dengan tertib.';
       setTime('07:00');
       setName('');
       setCategory('pergantian');
       setBellTone('standar');
-      setTextId(
-        'Perhatian, saatnya jam pelajaran berikutnya akan segera dimulai. Kepada seluruh siswa diharapkan masuk ke dalam kelas dengan tertib.'
-      );
-      setTextEn(
-        'Attention please, the next period is about to begin. All students are expected to enter the classroom orderly.'
-      );
+      setTextId(defaultId);
+      setTextEn(translateIdToEn(defaultId));
+      setAutoTranslate(true);
       setEnabled(true);
     }
     setErrors({});
   }, [open, initialItem]);
 
   if (!open) return null;
+
+  const handleChangeId = (nextId: string) => {
+    setTextId(nextId);
+    if (autoTranslate) {
+      setTextEn(translateIdToEn(nextId));
+    }
+  };
+
+  const handleChangeEn = (nextEn: string) => {
+    setTextEn(nextEn);
+    if (autoTranslate && nextEn.trim().length > 0) {
+      setAutoTranslate(false);
+    }
+  };
+
+  const handleToggleAutoTranslate = () => {
+    setAutoTranslate((prev) => {
+      const next = !prev;
+      if (next && textId.trim()) {
+        setTextEn(translateIdToEn(textId));
+      }
+      return next;
+    });
+  };
+
+  const handleSyncTranslateNow = () => {
+    setAutoTranslate(true);
+    setTextEn(translateIdToEn(textId));
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -99,10 +130,10 @@ export function ScheduleFormModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="schedule-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden my-8">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="w-full max-w-2xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden my-4 sm:my-8 max-h-[92dvh] flex flex-col">
+        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div>
             <h2
               id="schedule-modal-title"
@@ -113,7 +144,7 @@ export function ScheduleFormModal({
                 : `Tambah Jadwal Baru — ${dayLabel}`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Atur waktu presisi serta teks pengumuman Bahasa Indonesia dan Bahasa Inggris.
+              Mengubah teks Bahasa Indonesia otomatis menerjemahkan teks Bahasa Inggris secara langsung.
             </p>
           </div>
           <button
@@ -126,7 +157,7 @@ export function ScheduleFormModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label
@@ -215,17 +246,44 @@ export function ScheduleFormModal({
           </div>
 
           <div>
-            <label
-              htmlFor="sched-text-id"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-            >
-              Teks Pengumuman Bahasa Indonesia
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="sched-text-id"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Teks Pengumuman Bahasa Indonesia
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={autoTranslate}
+                  onClick={handleToggleAutoTranslate}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    autoTranslate
+                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Languages className="h-3 w-3" aria-hidden="true" />
+                  {autoTranslate ? 'Auto-Terjemah ID → EN: Aktif' : 'Edit Inggris Manual'}
+                </button>
+                {!autoTranslate && (
+                  <button
+                    type="button"
+                    onClick={handleSyncTranslateNow}
+                    className="inline-flex items-center gap-1 rounded-md border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/40 px-2 py-1 text-[11px] font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Sinkronkan dari ID
+                  </button>
+                )}
+              </div>
+            </div>
             <textarea
               id="sched-text-id"
               rows={3}
               value={textId}
-              onChange={(e) => setTextId(e.target.value)}
+              onChange={(e) => handleChangeId(e.target.value)}
               placeholder="Perhatian, saatnya jam pelajaran ke-1 akan segera dimulai..."
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
             />
@@ -235,18 +293,23 @@ export function ScheduleFormModal({
           </div>
 
           <div>
-            <label
-              htmlFor="sched-text-en"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-            >
-              Teks Pengumuman Bahasa Inggris
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor="sched-text-en"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Teks Pengumuman Bahasa Inggris
+              </label>
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {autoTranslate ? 'Diterjemahkan otomatis dari ID' : 'Disunting manual'}
+              </span>
+            </div>
             <textarea
               id="sched-text-en"
               rows={3}
               value={textEn}
-              onChange={(e) => setTextEn(e.target.value)}
-              placeholder="Attention please, the first period is about to begin..."
+              onChange={(e) => handleChangeEn(e.target.value)}
+              placeholder="Terjemahan Bahasa Inggris akan muncul otomatis saat Anda mengetik..."
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
             />
             {errors.textEn && (

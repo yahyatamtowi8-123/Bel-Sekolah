@@ -34,7 +34,7 @@
         },
         "audioSettings": {
           "type": "object",
-          "description": "Serialized audio chime, TTS voice character, volume, pause, and keepalive configuration."
+          "description": "Serialized audio chime (including customOpeningNotes, customClosingNotes, and customPreBellNotes up to 16 notes each), customizable Advance Ping settings (preBellChime, preBellVolume, preBellMinutesBefore up to 30, optional voice reminder), TTS voice character, volume, pause, and keepalive configuration."
         },
         "appsScriptUrl": {
           "type": "string",

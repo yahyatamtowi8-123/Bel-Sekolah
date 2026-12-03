@@ -70,6 +70,10 @@ service cloud.firestore {
           'closingChime',
           'customOpeningAudioName',
           'customClosingAudioName',
+          'customPreBellAudioName',
+          'customOpeningNotes',
+          'customClosingNotes',
+          'customPreBellNotes',
           'bellVolume',
           'bellSoundMuted',
           'speechVolume',
@@ -86,12 +90,21 @@ service cloud.firestore {
           'gapBeforeClosingMs',
           'preBellEnabled',
           'preBellMinutesBefore',
+          'preBellChime',
+          'preBellVolume',
+          'preBellSpeakEnabled',
+          'preBellCustomTextId',
+          'preBellCustomTextEn',
           'backgroundKeepaliveEnabled'
         ]) &&
         cfg.openingChime is string && cfg.openingChime.size() >= 1 && cfg.openingChime.size() <= 40 &&
         cfg.closingChime is string && cfg.closingChime.size() >= 1 && cfg.closingChime.size() <= 40 &&
         (!('customOpeningAudioName' in cfg) || cfg.customOpeningAudioName == null || (cfg.customOpeningAudioName is string && cfg.customOpeningAudioName.size() <= 160)) &&
         (!('customClosingAudioName' in cfg) || cfg.customClosingAudioName == null || (cfg.customClosingAudioName is string && cfg.customClosingAudioName.size() <= 160)) &&
+        (!('customPreBellAudioName' in cfg) || cfg.customPreBellAudioName == null || (cfg.customPreBellAudioName is string && cfg.customPreBellAudioName.size() <= 160)) &&
+        (!('customOpeningNotes' in cfg) || (cfg.customOpeningNotes is list && cfg.customOpeningNotes.size() <= 16 && (cfg.customOpeningNotes.size() == 0 || cfg.customOpeningNotes[0] is map))) &&
+        (!('customClosingNotes' in cfg) || (cfg.customClosingNotes is list && cfg.customClosingNotes.size() <= 16 && (cfg.customClosingNotes.size() == 0 || cfg.customClosingNotes[0] is map))) &&
+        (!('customPreBellNotes' in cfg) || (cfg.customPreBellNotes is list && cfg.customPreBellNotes.size() <= 16 && (cfg.customPreBellNotes.size() == 0 || cfg.customPreBellNotes[0] is map))) &&
         (!('bellSoundMuted' in cfg) || cfg.bellSoundMuted is bool) &&
         (!('preferredVoiceIdUri' in cfg) || (cfg.preferredVoiceIdUri is string && cfg.preferredVoiceIdUri.size() <= 200)) &&
         (!('preferredVoiceEnUri' in cfg) || (cfg.preferredVoiceEnUri is string && cfg.preferredVoiceEnUri.size() <= 200)) &&
@@ -107,7 +120,12 @@ service cloud.firestore {
         cfg.gapBetweenLanguagesMs is int && cfg.gapBetweenLanguagesMs >= 0 && cfg.gapBetweenLanguagesMs <= 5000 &&
         cfg.gapBeforeClosingMs is int && cfg.gapBeforeClosingMs >= 0 && cfg.gapBeforeClosingMs <= 5000 &&
         cfg.preBellEnabled is bool &&
-        cfg.preBellMinutesBefore is int && cfg.preBellMinutesBefore >= 1 && cfg.preBellMinutesBefore <= 15 &&
+        cfg.preBellMinutesBefore is int && cfg.preBellMinutesBefore >= 1 && cfg.preBellMinutesBefore <= 30 &&
+        (!('preBellChime' in cfg) || (cfg.preBellChime is string && cfg.preBellChime.size() >= 1 && cfg.preBellChime.size() <= 40)) &&
+        (!('preBellVolume' in cfg) || (cfg.preBellVolume is number && cfg.preBellVolume >= 0 && cfg.preBellVolume <= 1)) &&
+        (!('preBellSpeakEnabled' in cfg) || cfg.preBellSpeakEnabled is bool) &&
+        (!('preBellCustomTextId' in cfg) || (cfg.preBellCustomTextId is string && cfg.preBellCustomTextId.size() <= 400)) &&
+        (!('preBellCustomTextEn' in cfg) || (cfg.preBellCustomTextEn is string && cfg.preBellCustomTextEn.size() <= 400)) &&
         cfg.backgroundKeepaliveEnabled is bool;
     }
 

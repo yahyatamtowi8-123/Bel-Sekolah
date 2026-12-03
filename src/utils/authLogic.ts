@@ -199,6 +199,13 @@ export function findMatchingSchoolAccount(
     if (bySchoolName.length === 1) {
       return bySchoolName[0];
     }
+
+    if (/^\d{8}$/.test(cleanIdent)) {
+      const byNpsn = accounts.filter((acc) => acc.npsn.trim() === cleanIdent);
+      if (byNpsn.length === 1) {
+        return byNpsn[0];
+      }
+    }
   }
 
   return undefined;

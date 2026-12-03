@@ -1,5 +1,6 @@
 import type {
   AudioSettings,
+  CustomBellNote,
   QuickTriggerPreset,
   ScheduleItem,
   SchoolIdentity,
@@ -12,6 +13,87 @@ export const DEFAULT_SCHOOL_IDENTITY: SchoolIdentity = {
   logoDataUrl: null,
 };
 
+export const DEFAULT_CUSTOM_OPENING_NOTES: CustomBellNote[] = [
+  {
+    id: 'open-1',
+    noteName: 'C5 (Do Tinggi)',
+    freq: 523.25,
+    startOffsetSec: 0,
+    durationSec: 0.7,
+    waveform: 'sine',
+    gainScale: 0.9,
+  },
+  {
+    id: 'open-2',
+    noteName: 'E5 (Mi)',
+    freq: 659.25,
+    startOffsetSec: 0.3,
+    durationSec: 0.7,
+    waveform: 'sine',
+    gainScale: 0.92,
+  },
+  {
+    id: 'open-3',
+    noteName: 'G5 (Sol)',
+    freq: 783.99,
+    startOffsetSec: 0.6,
+    durationSec: 0.75,
+    waveform: 'sine',
+    gainScale: 0.95,
+  },
+  {
+    id: 'open-4',
+    noteName: 'C6 (Do Oktaf)',
+    freq: 1046.5,
+    startOffsetSec: 0.9,
+    durationSec: 1.25,
+    waveform: 'sine',
+    gainScale: 1,
+  },
+];
+
+export const DEFAULT_CUSTOM_CLOSING_NOTES: CustomBellNote[] = [
+  {
+    id: 'close-1',
+    noteName: 'G5 (Sol)',
+    freq: 783.99,
+    startOffsetSec: 0,
+    durationSec: 0.75,
+    waveform: 'sine',
+    gainScale: 0.9,
+  },
+  {
+    id: 'close-2',
+    noteName: 'C5 (Do Tinggi)',
+    freq: 523.25,
+    startOffsetSec: 0.4,
+    durationSec: 1.2,
+    waveform: 'sine',
+    gainScale: 0.95,
+  },
+];
+
+export const DEFAULT_CUSTOM_PREBELL_NOTES: CustomBellNote[] = [
+  {
+    id: 'pre-1',
+    noteName: 'A5 (La)',
+    freq: 880.0,
+    startOffsetSec: 0,
+    durationSec: 0.75,
+    waveform: 'sine',
+    gainScale: 0.7,
+  },
+  {
+    id: 'pre-2',
+    noteName: 'D6 (Re Tinggi)',
+    freq: 1174.66,
+    startOffsetSec: 0.28,
+    durationSec: 0.95,
+    waveform: 'sine',
+    gainScale: 0.65,
+  },
+];
+
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   openingChime: 'westminster',
   closingChime: 'chime_desc',
@@ -19,6 +101,9 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   customOpeningAudioName: null,
   customClosingAudioDataUrl: null,
   customClosingAudioName: null,
+  customOpeningNotes: DEFAULT_CUSTOM_OPENING_NOTES,
+  customClosingNotes: DEFAULT_CUSTOM_CLOSING_NOTES,
+  customPreBellNotes: DEFAULT_CUSTOM_PREBELL_NOTES,
   bellVolume: 0.85,
   bellSoundMuted: false,
   speechVolume: 1.0,
@@ -35,6 +120,15 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   gapBeforeClosingMs: 600,
   preBellEnabled: true,
   preBellMinutesBefore: 2,
+  preBellChime: 'pre_bell_ping',
+  preBellVolume: 0.75,
+  customPreBellAudioDataUrl: null,
+  customPreBellAudioName: null,
+  preBellSpeakEnabled: false,
+  preBellCustomTextId:
+    'Perhatian, {menit} menit lagi memasuki {sesi}. Harap bersiap dengan tertib.',
+  preBellCustomTextEn:
+    'Attention please, {minutes} minutes remaining until {session}. Please prepare orderly.',
   backgroundKeepaliveEnabled: true,
 };
 

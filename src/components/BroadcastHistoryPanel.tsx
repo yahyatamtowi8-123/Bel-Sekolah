@@ -14,6 +14,10 @@ import type {
   SchoolActivityEntry,
 } from '../types/bell';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  getRecentHistoryEntries,
+  MAX_RECENT_HISTORY_ROWS,
+} from '../utils/scheduleLogic';
 
 export type HistorySubView = 'log_siaran' | 'offline_wakelock';
 
@@ -103,6 +107,16 @@ export function BroadcastHistoryPanel({
     }
     return activities.filter((a) => a.schoolId === selectedSchoolFilter);
   }, [activities, isMasterAdmin, selectedSchoolFilter]);
+
+  const recentActivities = useMemo(
+    () => getRecentHistoryEntries(filteredActivities, MAX_RECENT_HISTORY_ROWS),
+    [filteredActivities]
+  );
+
+  const recentLogs = useMemo(
+    () => getRecentHistoryEntries(logs, MAX_RECENT_HISTORY_ROWS),
+    [logs]
+  );
 
   return (
     <div className="space-y-5">
@@ -224,13 +238,18 @@ export function BroadcastHistoryPanel({
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {isMasterAdmin
-                      ? 'Pantau kegiatan login, edit jadwal, pengaturan audio, dan siaran yang dilakukan setiap admin sekolah.'
-                      : 'Catatan aktivitas pengelolaan jadwal, pengaturan audio, dan siaran pada akun sekolah Anda.'}
+                      ? `Menampilkan ${MAX_RECENT_HISTORY_ROWS} aktivitas terbaru dari kegiatan login, edit jadwal, pengaturan audio, dan siaran admin sekolah.`
+                      : `Menampilkan ${MAX_RECENT_HISTORY_ROWS} aktivitas terbaru pengelolaan jadwal, pengaturan audio, dan siaran pada akun sekolah Anda.`}
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {filteredActivities.length > MAX_RECENT_HISTORY_ROWS && (
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                    {MAX_RECENT_HISTORY_ROWS} dari {filteredActivities.length} terakhir
+                  </span>
+                )}
                 {isMasterAdmin && schoolOptions.length > 0 && (
                   <select
                     aria-label="Filter aktivitas per sekolah"
@@ -261,7 +280,7 @@ export function BroadcastHistoryPanel({
               </div>
             </div>
 
-            {filteredActivities.length === 0 ? (
+            {recentActivities.length === 0 ? (
               <div className="p-8 text-center">
                 <Activity
                   className="h-7 w-7 text-slate-300 dark:text-slate-700 mx-auto"
@@ -286,9 +305,10 @@ export function BroadcastHistoryPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                    {filteredActivities.map((act) => (
+                    {recentActivities.map((act) => (
                       <tr
                         key={act.id}
+                        data-testid="school-activity-row"
                         className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                       >
                         <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -335,24 +355,31 @@ export function BroadcastHistoryPanel({
                     Riwayat Siaran & Log Bel Harian
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Mencatat setiap bel otomatis, pengingat pra-bel, dan pengumuman manual yang diputar.
+                    Menampilkan {MAX_RECENT_HISTORY_ROWS} riwayat terbaru untuk setiap bel otomatis, pengingat pra-bel, dan pengumuman manual.
                   </p>
                 </div>
               </div>
 
-              {logs.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearLogs}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Bersihkan Riwayat
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {logs.length > MAX_RECENT_HISTORY_ROWS && (
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                    {MAX_RECENT_HISTORY_ROWS} dari {logs.length} terakhir
+                  </span>
+                )}
+                {logs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearLogs}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Bersihkan Riwayat
+                  </button>
+                )}
+              </div>
             </div>
 
-            {logs.length === 0 ? (
+            {recentLogs.length === 0 ? (
               <div className="p-10 text-center">
                 <History
                   className="h-8 w-8 text-slate-300 dark:text-slate-700 mx-auto"
@@ -379,9 +406,10 @@ export function BroadcastHistoryPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                    {logs.map((entry) => (
+                    {recentLogs.map((entry) => (
                       <tr
                         key={entry.id}
+                        data-testid="broadcast-log-row"
                         className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                       >
                         <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">

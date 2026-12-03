@@ -2,6 +2,7 @@ import type {
   AudioSettings,
   BackupPayload,
   ChimePresetId,
+  CustomBellNote,
   DayKey,
   PlaybackRequest,
   PlaybackStep,
@@ -14,6 +15,64 @@ import type {
   VoiceGenderPreference,
   WeeklySchedule,
 } from '../types/bell';
+
+export const MAX_RECENT_HISTORY_ROWS = 15;
+
+export const PRE_BELL_CHIME_PRESETS: ChimePresetId[] = [
+  'pre_bell_ping',
+  'pre_bell_chime_3',
+  'pre_bell_harp',
+  'pre_bell_xylophone',
+  'pre_bell_pulse_soft',
+  'pre_bell_gong_soft',
+];
+
+export function getRecentHistoryEntries<T>(
+  entries: T[],
+  limit = MAX_RECENT_HISTORY_ROWS
+): T[] {
+  return entries.slice(0, Math.max(0, limit));
+}
+
+export function formatPreBellAnnouncement(
+  template: string,
+  minutesBefore: number,
+  sessionName: string
+): string {
+  return template
+    .replace(/\{menit\}/gi, String(minutesBefore))
+    .replace(/\{minutes\}/gi, String(minutesBefore))
+    .replace(/\{sesi\}/gi, sessionName)
+    .replace(/\{session\}/gi, sessionName)
+    .trim();
+}
+
+export function resolvePreBellSoundConfig(settings: AudioSettings): {
+  preset: ChimePresetId;
+  customDataUrl: string | null;
+  customNotes: CustomBellNote[] | undefined;
+  volume: number;
+} {
+  const preset = settings.preBellChime || 'pre_bell_ping';
+  const rawVol =
+    typeof settings.preBellVolume === 'number'
+      ? settings.preBellVolume
+      : settings.bellVolume * 0.85;
+  const volume = Math.max(0.05, Math.min(1, rawVol));
+  const customDataUrl =
+    preset === 'custom' ? settings.customPreBellAudioDataUrl ?? null : null;
+  const customNotes =
+    preset === 'custom_notes'
+      ? settings.customPreBellNotes ?? settings.customOpeningNotes
+      : undefined;
+
+  return {
+    preset,
+    customDataUrl,
+    customNotes,
+    volume,
+  };
+}
 
 export interface SpeechPhraseSegment {
   text: string;
@@ -270,7 +329,27 @@ export function splitAnnouncementPhrases(
     ];
   }
 
-  // Split at sentence punctuation (. ! ?) and optionally strong attention commas for expressive mode
+  // Split at sentence punctuation (. ! ?) and optionally strong attention commas for expressive mode,
+  // also splitting overly long sentences (>145 chars) so Android/iOS Chrome TTS never stalls.
+  const splitLongClause = (segment: string): string[] => {
+    const trimmedSeg = segment.trim();
+    if (trimmedSeg.length <= 145) return trimmedSeg ? [trimmedSeg] : [];
+    const commaParts = trimmedSeg.split(/(?<=,)\s+/);
+    const out: string[] = [];
+    let current = '';
+    for (const part of commaParts) {
+      if (!part) continue;
+      if (current && current.length + part.length + 1 > 145) {
+        out.push(current.trim());
+        current = part;
+      } else {
+        current = current ? `${current} ${part}` : part;
+      }
+    }
+    if (current.trim()) out.push(current.trim());
+    return out;
+  };
+
   const rawChunks = clean
     .split(/(?<=[.!?])\s+/)
     .flatMap((sentence, sIdx) => {
@@ -279,18 +358,18 @@ export function splitAnnouncementPhrases(
         if (commaIdx > 2 && commaIdx < 28) {
           return [
             sentence.slice(0, commaIdx + 1).trim(),
-            sentence.slice(commaIdx + 1).trim(),
+            ...splitLongClause(sentence.slice(commaIdx + 1).trim()),
           ].filter(Boolean);
         }
       }
-      return [sentence.trim()];
+      return splitLongClause(sentence);
     })
     .filter(Boolean);
 
   if (rawChunks.length <= 1) {
     return [
       {
-        text: clean,
+        text: rawChunks[0] ?? clean,
         rate: clampRate(baseRate + (energy === 'ekspresif' ? 0.04 : 0.02)),
         pitch: clampPitch(basePitch + (energy === 'ekspresif' ? 0.08 : 0.04)),
         pauseAfterMs: 0,
@@ -338,8 +417,8 @@ export function resolveChimeForBellTone(
   configuredChime: ChimePresetId,
   isClosing: boolean
 ): ChimePresetId {
-  if (configuredChime === 'custom') {
-    return 'custom';
+  if (configuredChime === 'custom' || configuredChime === 'custom_notes') {
+    return configuredChime;
   }
   if (!bellTone || bellTone === 'standar') {
     return configuredChime;
@@ -376,7 +455,18 @@ export function buildPlaybackSteps(
       stage: 'opening_chime',
       chimePreset: openingPreset,
       customDataUrl:
-        openingPreset === 'custom' ? settings.customOpeningAudioDataUrl : null,
+        request.customOpeningDataUrlOverride !== undefined
+          ? request.customOpeningDataUrlOverride
+          : openingPreset === 'custom'
+          ? settings.customOpeningAudioDataUrl
+          : null,
+      customNotes:
+        request.customOpeningNotesOverride !== undefined
+          ? request.customOpeningNotesOverride
+          : openingPreset === 'custom_notes'
+          ? settings.customOpeningNotes
+          : undefined,
+      volumeOverride: request.bellVolumeOverride,
     });
   }
 
@@ -420,19 +510,22 @@ export function buildPlaybackSteps(
     });
   }
 
-  if (!bellMuted && (hasId || hasEn)) {
+  if (!bellMuted && !request.skipClosingChime && (hasId || hasEn)) {
     steps.push({
       stage: 'pause_before_closing',
       durationMs: Math.max(0, settings.gapBeforeClosingMs),
     });
   }
 
-  if (!bellMuted) {
+  if (!bellMuted && !request.skipClosingChime) {
     steps.push({
       stage: 'closing_chime',
       chimePreset: closingPreset,
       customDataUrl:
         closingPreset === 'custom' ? settings.customClosingAudioDataUrl : null,
+      customNotes:
+        closingPreset === 'custom_notes' ? settings.customClosingNotes : undefined,
+      volumeOverride: request.bellVolumeOverride,
     });
   }
 

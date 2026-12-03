@@ -165,17 +165,50 @@ export function LoginScreen({
         loggedInAt: new Date().toISOString(),
       });
     } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       const msg = err instanceof Error ? err.message : String(err);
       const host =
         typeof window !== 'undefined' ? window.location.hostname : '';
-      if (msg.includes('popup-closed-by-user')) {
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        msg.includes('popup-closed-by-user')
+      ) {
         setLoginError('Jendela login Google ditutup sebelum selesai.');
-      } else if (msg.includes('unauthorized-domain')) {
+      } else if (
+        code === 'auth/popup-blocked' ||
+        msg.includes('popup-blocked')
+      ) {
+        setLoginError(
+          'Pop-up login diblokir oleh browser HP/Tablet. Izinkan pop-up untuk situs ini lalu coba tekan kembali.'
+        );
+      } else if (
+        code === 'auth/unauthorized-domain' ||
+        msg.includes('unauthorized-domain')
+      ) {
         setLoginError(
           `Domain "${host}" belum diotorisasi di Firebase Console → Authentication → Authorized Domains.`
         );
+      } else if (
+        msg.includes('disallowed_useragent') ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        setLoginError(
+          'Browser dalam aplikasi (seperti WhatsApp/IG) memblokir login Google. Buka tautan ini langsung di Google Chrome atau Safari.'
+        );
+      } else if (
+        code === 'auth/network-request-failed' ||
+        msg.includes('network-request-failed')
+      ) {
+        setLoginError(
+          'Koneksi internet terputus saat menghubungi Google. Periksa jaringan Anda lalu coba lagi.'
+        );
       } else {
-        setLoginError('Gagal masuk menggunakan akun Google. Silakan coba lagi.');
+        setLoginError(
+          'Gagal masuk menggunakan akun Google. Pastikan pop-up diizinkan dan buka di Chrome/Safari.'
+        );
       }
     } finally {
       setSubmittingGoogle(false);
@@ -438,6 +471,9 @@ export function LoginScreen({
                   <input
                     id="reg-email"
                     type="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
                     placeholder="operator@sekolah.sch.id"
@@ -598,6 +634,9 @@ export function LoginScreen({
                 id="login-identifier"
                 type="text"
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 placeholder="Contoh: smanegeri1nusantara"

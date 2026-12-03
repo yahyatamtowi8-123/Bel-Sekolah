@@ -1,6 +1,7 @@
 import type {
   AudioSettings,
   ChimePresetId,
+  CustomBellNote,
   PlaybackRequest,
   PlaybackStage,
   PlaybackStep,
@@ -34,6 +35,7 @@ class SchoolAudioEngine {
   private keepaliveOsc: OscillatorNode | null = null;
   private keepaliveGain: GainNode | null = null;
   private currentStage: PlaybackStage = 'idle';
+  private lastSpeechCancelAt = 0;
 
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -98,6 +100,13 @@ class SchoolAudioEngine {
           window.speechSynthesis.getVoices();
           if (window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
+          }
+          // Prime mobile Chrome Android / iOS Safari Web Speech engine inside user gesture
+          if (!this.isUnlocked && !window.speechSynthesis.speaking) {
+            const primer = new SpeechSynthesisUtterance(' ');
+            primer.volume = 0;
+            primer.rate = 1.4;
+            window.speechSynthesis.speak(primer);
           }
         } catch {
           // Ignore browser-specific warmup quirks
@@ -306,6 +315,7 @@ class SchoolAudioEngine {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
+        this.lastSpeechCancelAt = Date.now();
       } catch {
         // ignore
       }
@@ -317,13 +327,14 @@ class SchoolAudioEngine {
   public async playChimePreview(
     preset: ChimePresetId,
     customDataUrl: string | null,
-    volume: number
+    volume: number,
+    customNotes?: CustomBellNote[]
   ): Promise<void> {
     this.stop();
     const runId = ++this.activePlaybackId;
     this.currentStage = 'opening_chime';
     try {
-      await this.playChimeStep(preset, customDataUrl, volume, runId);
+      await this.playChimeStep(preset, customDataUrl, volume, runId, customNotes);
     } finally {
       if (this.activePlaybackId === runId) {
         this.currentStage = 'idle';
@@ -393,8 +404,9 @@ class SchoolAudioEngine {
           await this.playChimeStep(
             step.chimePreset ?? 'westminster',
             step.customDataUrl ?? null,
-            settings.bellVolume,
-            runId
+            step.volumeOverride ?? settings.bellVolume,
+            runId,
+            step.customNotes
           );
         } else if (
           step.stage === 'pause_after_opening' ||
@@ -461,7 +473,8 @@ class SchoolAudioEngine {
     preset: ChimePresetId,
     customDataUrl: string | null,
     volume: number,
-    runId: number
+    runId: number,
+    customNotes?: CustomBellNote[]
   ): Promise<void> {
     if (this.activePlaybackId !== runId) return;
 
@@ -477,7 +490,8 @@ class SchoolAudioEngine {
     await this.playSynthesizedChime(
       preset === 'custom' ? 'westminster' : preset,
       volume,
-      runId
+      runId,
+      customNotes
     );
   }
 
@@ -643,7 +657,8 @@ class SchoolAudioEngine {
   private async playSynthesizedChime(
     preset: Exclude<ChimePresetId, 'custom'>,
     volume: number,
-    runId: number
+    runId: number,
+    customNotes?: CustomBellNote[]
   ): Promise<void> {
     const ctx = this.ensureAudioContext();
     if (!ctx) {
@@ -675,6 +690,28 @@ class SchoolAudioEngine {
     let notes: BellNote[] = [];
 
     switch (preset) {
+      case 'custom_notes': {
+        const cleanedNotes = (customNotes ?? [])
+          .filter((n) => Number.isFinite(n.freq) && n.freq >= 80 && n.freq <= 3000)
+          .slice(0, 16)
+          .map((n) => ({
+            freq: Math.max(110, Math.min(2200, Number(n.freq))),
+            startOffsetSec: Math.max(0, Math.min(10, Number(n.startOffsetSec) || 0)),
+            durationSec: Math.max(0.12, Math.min(4, Number(n.durationSec) || 0.6)),
+            type: n.waveform || 'sine',
+            gainScale: Math.max(0.1, Math.min(1.1, Number(n.gainScale) || 0.9)),
+          }));
+        notes =
+          cleanedNotes.length > 0
+            ? cleanedNotes
+            : [
+                { freq: 523.25, startOffsetSec: 0, durationSec: 0.7 },
+                { freq: 659.25, startOffsetSec: 0.3, durationSec: 0.7 },
+                { freq: 783.99, startOffsetSec: 0.6, durationSec: 0.8 },
+                { freq: 1046.5, startOffsetSec: 0.9, durationSec: 1.2 },
+              ];
+        break;
+      }
       case 'westminster':
         notes = [
           { freq: 659.25, startOffsetSec: 0.0, durationSec: 0.85 },
@@ -785,6 +822,40 @@ class SchoolAudioEngine {
         notes = [
           { freq: 880.0, startOffsetSec: 0.0, durationSec: 0.9, gainScale: 0.65 },
           { freq: 1174.66, startOffsetSec: 0.25, durationSec: 1.0, gainScale: 0.55 },
+        ];
+        break;
+      case 'pre_bell_chime_3':
+        notes = [
+          { freq: 523.25, startOffsetSec: 0.0, durationSec: 0.75, gainScale: 0.62 },
+          { freq: 659.25, startOffsetSec: 0.28, durationSec: 0.75, gainScale: 0.65 },
+          { freq: 783.99, startOffsetSec: 0.56, durationSec: 1.1, gainScale: 0.7 },
+        ];
+        break;
+      case 'pre_bell_harp':
+        notes = [
+          { freq: 698.46, startOffsetSec: 0.0, durationSec: 0.85, gainScale: 0.58, harmonicRatio: 2, harmonicWeight: 0.16 },
+          { freq: 880.0, startOffsetSec: 0.16, durationSec: 0.85, gainScale: 0.6, harmonicRatio: 2, harmonicWeight: 0.16 },
+          { freq: 1046.5, startOffsetSec: 0.32, durationSec: 0.9, gainScale: 0.62, harmonicRatio: 2, harmonicWeight: 0.16 },
+          { freq: 1396.91, startOffsetSec: 0.48, durationSec: 1.25, gainScale: 0.65, harmonicRatio: 2, harmonicWeight: 0.18 },
+        ];
+        break;
+      case 'pre_bell_xylophone':
+        notes = [
+          { freq: 783.99, startOffsetSec: 0.0, durationSec: 0.35, type: 'triangle', gainScale: 0.75 },
+          { freq: 987.77, startOffsetSec: 0.2, durationSec: 0.35, type: 'triangle', gainScale: 0.78 },
+          { freq: 1174.66, startOffsetSec: 0.4, durationSec: 0.65, type: 'triangle', gainScale: 0.82 },
+        ];
+        break;
+      case 'pre_bell_pulse_soft':
+        notes = [
+          { freq: 880.0, startOffsetSec: 0.0, durationSec: 0.22, gainScale: 0.62, harmonicRatio: 2, harmonicWeight: 0.1 },
+          { freq: 1046.5, startOffsetSec: 0.32, durationSec: 0.45, gainScale: 0.68, harmonicRatio: 2, harmonicWeight: 0.12 },
+        ];
+        break;
+      case 'pre_bell_gong_soft':
+        notes = [
+          { freq: 523.25, startOffsetSec: 0.0, durationSec: 1.85, gainScale: 0.85, harmonicRatio: 2, harmonicWeight: 0.3 },
+          { freq: 1046.5, startOffsetSec: 0.04, durationSec: 1.35, gainScale: 0.42, harmonicRatio: 1.5, harmonicWeight: 0.15 },
         ];
         break;
       case 'emergency_pulse':
@@ -998,11 +1069,16 @@ class SchoolAudioEngine {
       };
 
       // Small yield when Android/iOS speechSynthesis is still finishing cancel()
-      if (synth.speaking || synth.pending) {
+      const sinceCancel = Date.now() - this.lastSpeechCancelAt;
+      const neededDelayMs = Math.max(
+        synth.speaking || synth.pending ? 70 : 0,
+        sinceCancel < 100 ? 100 - sinceCancel : 0
+      );
+      if (neededDelayMs > 0) {
         const speakDelayId = window.setTimeout(() => {
           this.activeTimeouts.delete(speakDelayId);
           triggerSpeak();
-        }, 65);
+        }, neededDelayMs);
         this.activeTimeouts.add(speakDelayId);
       } else {
         triggerSpeak();

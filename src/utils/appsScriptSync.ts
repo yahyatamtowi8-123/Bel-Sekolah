@@ -76,6 +76,26 @@ export function isValidAppsScriptUrl(url: string): boolean {
   }
 }
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs = 8000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timerId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timerId);
+  }
+}
+
 export function buildAppsScriptPayload(input: {
   schoolIdentity: SchoolIdentity;
   activeProfile: ScheduleProfileId;
@@ -168,13 +188,17 @@ export async function pushToAppsScript(
   }
 
   try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: serialized,
       },
-      body: serialized,
-    });
+      10000
+    );
 
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -216,13 +240,17 @@ export async function flushPendingAppsScriptSync(
   }
 
   try {
-    const res = await fetch(url.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
+    const res = await fetchWithTimeout(
+      url.trim(),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: pending,
       },
-      body: pending,
-    });
+      10000
+    );
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -246,9 +274,11 @@ export async function pullFromAppsScript(
 
   try {
     const sep = trimmed.includes('?') ? '&' : '?';
-    const res = await fetch(`${trimmed}${sep}action=load`, {
-      method: 'GET',
-    });
+    const res = await fetchWithTimeout(
+      `${trimmed}${sep}action=load`,
+      { method: 'GET' },
+      7500
+    );
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -284,14 +314,18 @@ export async function registerSchoolToAppsScript(
     return { ok: false };
   }
   try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'register_school',
-        account,
-      }),
-    });
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'register_school',
+          account,
+        }),
+      },
+      10000
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = (await res.json().catch(() => ({ ok: true }))) as {
       ok?: boolean;
@@ -313,16 +347,20 @@ export async function updateSchoolStatusInAppsScript(
     return { ok: false };
   }
   try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'update_school_status',
-        schoolId,
-        status,
-        updatedAt: new Date().toISOString(),
-      }),
-    });
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'update_school_status',
+          schoolId,
+          status,
+          updatedAt: new Date().toISOString(),
+        }),
+      },
+      9000
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return { ok: true };
   } catch (err) {
@@ -347,7 +385,11 @@ export async function fetchSchoolsFromAppsScript(
   }
   try {
     const sep = trimmed.includes('?') ? '&' : '?';
-    const res = await fetch(`${trimmed}${sep}action=list_schools`, { method: 'GET' });
+    const res = await fetchWithTimeout(
+      `${trimmed}${sep}action=list_schools`,
+      { method: 'GET' },
+      7000
+    );
     if (!res.ok) return { ok: false, accounts: [] };
     const json = (await res.json()) as {
       ok?: boolean;
@@ -401,16 +443,20 @@ export async function saveSchoolWorkspaceToAppsScript(
     return { ok: false };
   }
   try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'save_school_workspace',
-        schoolId: workspace.schoolId,
-        schoolUsername: workspace.schoolUsername,
-        workspace,
-      }),
-    });
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'save_school_workspace',
+          schoolId: workspace.schoolId,
+          schoolUsername: workspace.schoolUsername,
+          workspace,
+        }),
+      },
+      10000
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json().catch(() => ({ ok: true }))) as {
       ok?: boolean;
@@ -435,9 +481,10 @@ export async function loadSchoolWorkspaceFromAppsScript(
   }
   try {
     const sep = trimmed.includes('?') ? '&' : '?';
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${trimmed}${sep}action=load_school_workspace&schoolId=${encodeURIComponent(schoolId)}`,
-      { method: 'GET' }
+      { method: 'GET' },
+      7000
     );
     if (!res.ok) return { ok: false };
     const json = (await res.json()) as {
@@ -460,14 +507,18 @@ export async function logActivityToAppsScript(
     return { ok: false };
   }
   try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'log_activity',
-        activity: entry,
-      }),
-    });
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'log_activity',
+          activity: entry,
+        }),
+      },
+      7000
+    );
     if (!res.ok) return { ok: false };
     return { ok: true };
   } catch {
@@ -488,9 +539,10 @@ export async function fetchActivitiesFromAppsScript(
     const qs = schoolId
       ? `&schoolId=${encodeURIComponent(schoolId)}`
       : '';
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${trimmed}${sep}action=list_activities${qs}`,
-      { method: 'GET' }
+      { method: 'GET' },
+      7000
     );
     if (!res.ok) return { ok: false, activities: [] };
     const json = (await res.json()) as {

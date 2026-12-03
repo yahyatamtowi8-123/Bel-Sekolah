@@ -27,7 +27,25 @@ export type ChimePresetId =
   | 'digital_beeps'
   | 'emergency_pulse'
   | 'pre_bell_ping'
-  | 'custom';
+  | 'pre_bell_chime_3'
+  | 'pre_bell_harp'
+  | 'pre_bell_xylophone'
+  | 'pre_bell_pulse_soft'
+  | 'pre_bell_gong_soft'
+  | 'custom'
+  | 'custom_notes';
+
+export type CustomNoteWaveform = 'sine' | 'triangle' | 'square' | 'sawtooth';
+
+export interface CustomBellNote {
+  id: string;
+  noteName: string;
+  freq: number;
+  startOffsetSec: number;
+  durationSec: number;
+  waveform: CustomNoteWaveform;
+  gainScale: number;
+}
 
 export type LanguageMode = 'bilingual' | 'id_only' | 'en_only';
 
@@ -201,6 +219,9 @@ export interface AudioSettings {
   customOpeningAudioName: string | null;
   customClosingAudioDataUrl: string | null;
   customClosingAudioName: string | null;
+  customOpeningNotes?: CustomBellNote[];
+  customClosingNotes?: CustomBellNote[];
+  customPreBellNotes?: CustomBellNote[];
   bellVolume: number; // 0 to 1
   bellSoundMuted?: boolean;
   speechVolume: number; // 0 to 1
@@ -217,6 +238,13 @@ export interface AudioSettings {
   gapBeforeClosingMs: number; // default 600
   preBellEnabled: boolean;
   preBellMinutesBefore: number;
+  preBellChime?: ChimePresetId;
+  preBellVolume?: number; // 0 to 1
+  customPreBellAudioDataUrl?: string | null;
+  customPreBellAudioName?: string | null;
+  preBellSpeakEnabled?: boolean;
+  preBellCustomTextId?: string;
+  preBellCustomTextEn?: string;
   backgroundKeepaliveEnabled: boolean;
 }
 
@@ -239,12 +267,16 @@ export interface QuickTriggerPreset {
 
 export interface PlaybackRequest {
   title: string;
-  source: 'schedule' | 'preview' | 'manual' | 'paging';
+  source: 'schedule' | 'preview' | 'manual' | 'paging' | 'pre_bell';
   textId: string;
   textEn: string;
   bellTone?: SessionBellTone;
   openingChimeOverride?: ChimePresetId;
   closingChimeOverride?: ChimePresetId;
+  customOpeningDataUrlOverride?: string | null;
+  customOpeningNotesOverride?: CustomBellNote[];
+  bellVolumeOverride?: number;
+  skipClosingChime?: boolean;
 }
 
 export interface BackupPayload {
@@ -278,6 +310,8 @@ export interface PlaybackStep {
   lang?: 'id-ID' | 'en-US';
   chimePreset?: ChimePresetId;
   customDataUrl?: string | null;
+  customNotes?: CustomBellNote[];
+  volumeOverride?: number;
 }
 
 export interface SyncConfig {

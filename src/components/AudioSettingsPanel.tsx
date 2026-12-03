@@ -18,6 +18,7 @@ import {
 import type {
   AudioSettings,
   ChimePresetId,
+  CustomBellNote,
   LanguageMode,
   PlaybackRequest,
   SpeechEnergyLevel,
@@ -31,9 +32,16 @@ import {
   VOICE_CHARACTER_META,
 } from '../utils/categoryMeta';
 import {
+  buildPlaybackSteps,
+  formatPreBellAnnouncement,
   isEnglishVoiceLang,
   isIndonesianVoiceLang,
+  PRE_BELL_CHIME_PRESETS,
+  resolvePreBellSoundConfig,
 } from '../utils/scheduleLogic';
+import { DEFAULT_AUDIO_SETTINGS } from '../data/defaultSchedules';
+import { translateIdToEn } from '../utils/idToEnTranslator';
+import { CustomChimeEditor } from './CustomChimeEditor';
 
 export type AudioSubView =
   | 'karakter'
@@ -45,7 +53,12 @@ interface AudioSettingsPanelProps {
   activeSubMenu: AudioSubView;
   settings: AudioSettings;
   onUpdateSettings: (next: AudioSettings) => void;
-  onPreviewChime: (preset: ChimePresetId, customDataUrl: string | null) => void;
+  onPreviewChime: (
+    preset: ChimePresetId,
+    customDataUrl: string | null,
+    customNotes?: CustomBellNote[],
+    volumeOverride?: number
+  ) => void;
   onTestFullSequence: (request: PlaybackRequest) => void;
 }
 
@@ -63,6 +76,7 @@ const CHIME_OPTIONS: ChimePresetId[] = [
   'gong_nusantara',
   'fanfare_ceremony',
   'digital_beeps',
+  'custom_notes',
   'custom',
 ];
 
@@ -135,8 +149,10 @@ export function AudioSettingsPanel({
     !voices.some((v) => v.voiceURI === settings.preferredVoiceEnUri);
   const bellMuted = Boolean(settings.bellSoundMuted);
 
+  const [autoTranslatePreBell, setAutoTranslatePreBell] = useState(true);
+
   const handleAudioUpload = (
-    target: 'opening' | 'closing',
+    target: 'opening' | 'closing' | 'pre_bell',
     e: ChangeEvent<HTMLInputElement>
   ) => {
     setUploadError(null);
@@ -161,12 +177,19 @@ export function AudioSettingsPanel({
           customOpeningAudioDataUrl: result,
           customOpeningAudioName: file.name,
         });
-      } else {
+      } else if (target === 'closing') {
         onUpdateSettings({
           ...settings,
           closingChime: 'custom',
           customClosingAudioDataUrl: result,
           customClosingAudioName: file.name,
+        });
+      } else {
+        onUpdateSettings({
+          ...settings,
+          preBellChime: 'custom',
+          customPreBellAudioDataUrl: result,
+          customPreBellAudioName: file.name,
         });
       }
     };
@@ -218,7 +241,7 @@ export function AudioSettingsPanel({
             Pengaturan Audio, Variasi Bel & Karakter Suara
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Pilih dari 14 variasi nada bel, pilih voice langsung dari perangkat Anda, atau nonaktifkan suara bel jika hanya ingin pengumuman suara.
+            Pilih variasi nada bel, sound Pra-Bel kustom, komposer not, pilih voice langsung dari perangkat Anda, atau nonaktifkan suara bel.
           </p>
         </div>
 
@@ -519,7 +542,10 @@ export function AudioSettingsPanel({
                 onClick={() =>
                   onPreviewChime(
                     settings.openingChime,
-                    settings.customOpeningAudioDataUrl
+                    settings.customOpeningAudioDataUrl,
+                    settings.openingChime === 'custom_notes'
+                      ? settings.customOpeningNotes
+                      : undefined
                   )
                 }
                 aria-label="Putar nada bel pembuka"
@@ -603,7 +629,10 @@ export function AudioSettingsPanel({
                 onClick={() =>
                   onPreviewChime(
                     settings.closingChime,
-                    settings.customClosingAudioDataUrl
+                    settings.customClosingAudioDataUrl,
+                    settings.closingChime === 'custom_notes'
+                      ? settings.customClosingNotes
+                      : undefined
                   )
                 }
                 aria-label="Putar nada bel penutup"
@@ -689,6 +718,12 @@ export function AudioSettingsPanel({
             className="w-full accent-blue-700 dark:accent-sky-400 disabled:opacity-45"
           />
         </div>
+
+        <CustomChimeEditor
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onPreviewChime={onPreviewChime}
+        />
       </section>
       )}
 
@@ -1083,59 +1118,390 @@ export function AudioSettingsPanel({
 
       {/* Pre-Bell & Background Keepalive Controls */}
       {activeSubMenu === 'otomasi_audio' && (
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         <section
           aria-label="Pengingat Pra-Bel Otomatis"
-          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4"
+          data-testid="advance-ping-section"
+          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col gap-4"
         >
           <div>
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Pengingat Pra-Bel Otomatis (Advance Ping)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Bunyikan nada lembut singkat beberapa menit sebelum jadwal berikutnya dimulai sebagai tanda bersiap-siap.
+              Sesuaikan waktu pengingat, pilih dari 6 variasi sound Pra-Bel atau unggah MP3 kustom, atur volume, serta pengumuman suara opsional.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+          <div className="space-y-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+            {/* Enable & Flexible Minutes */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.preBellEnabled}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      preBellEnabled: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Aktifkan Pra-Bel</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="pre-bell-minutes-input"
+                  className="text-xs font-medium text-slate-600 dark:text-slate-400"
+                >
+                  Bunyi
+                </label>
+                <input
+                  id="pre-bell-minutes-input"
+                  data-testid="pre-bell-minutes-input"
+                  type="number"
+                  min={1}
+                  max={30}
+                  disabled={!settings.preBellEnabled}
+                  value={settings.preBellMinutesBefore}
+                  onChange={(e) => {
+                    const parsed = Math.max(
+                      1,
+                      Math.min(30, Math.round(Number(e.target.value) || 1))
+                    );
+                    onUpdateSettings({
+                      ...settings,
+                      preBellMinutesBefore: parsed,
+                    });
+                  }}
+                  className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-sm font-mono font-semibold text-center text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                />
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  menit sebelum bel
+                </span>
+              </div>
+            </div>
+
+            {/* Quick Minute Presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                Cepat:
+              </span>
+              {[1, 2, 3, 5, 10, 15].map((mins) => {
+                const active = settings.preBellMinutesBefore === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    disabled={!settings.preBellEnabled}
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        preBellMinutesBefore: mins,
+                      })
+                    }
+                    className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 ${
+                      active
+                        ? 'border-blue-600 dark:border-sky-400 bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {mins} mnt
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Quick Sound Audition Row */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Pilihan Sound Khusus Pra-Bel (Klik untuk Pilih &amp; Dengar):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {PRE_BELL_CHIME_PRESETS.map((preset) => {
+                  const activePreset = (settings.preBellChime || 'pre_bell_ping') === preset;
+                  const vol =
+                    typeof settings.preBellVolume === 'number'
+                      ? settings.preBellVolume
+                      : settings.bellVolume * 0.85;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={!settings.preBellEnabled}
+                      data-testid={`prebell-sound-chip-${preset}`}
+                      onClick={() => {
+                        onUpdateSettings({
+                          ...settings,
+                          preBellChime: preset,
+                        });
+                        onPreviewChime(preset, null, undefined, vol);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 ${
+                        activePreset
+                          ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/60 text-blue-800 dark:text-sky-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50/70 dark:hover:bg-sky-950/40'
+                      }`}
+                    >
+                      <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{CHIME_PRESET_LABELS[preset].replace('Pra-Bel ', '').split(' (')[0]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Full Pre-Bell Sound Selector & Custom MP3 Upload */}
+            <div className="space-y-2">
+              <label
+                htmlFor="pre-bell-chime-select"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Semua Pilihan Sound Pra-Bel
+              </label>
+              <div className="flex items-center gap-2">
+                <select
+                  id="pre-bell-chime-select"
+                  data-testid="pre-bell-chime-select"
+                  disabled={!settings.preBellEnabled}
+                  value={settings.preBellChime || 'pre_bell_ping'}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      preBellChime: e.target.value as ChimePresetId,
+                    })
+                  }
+                  className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                >
+                  <optgroup label="Sound Khusus Pra-Bel (Lembut &amp; Persiapan)">
+                    {PRE_BELL_CHIME_PRESETS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {CHIME_PRESET_LABELS[opt]}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Variasi Nada Bel Sekolah &amp; Kustom">
+                    {CHIME_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {CHIME_PRESET_LABELS[opt]}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  Unggah Sound Pra-Bel (MP3/WAV)
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={(e) => handleAudioUpload('pre_bell', e)}
+                    className="sr-only"
+                  />
+                </label>
+                {settings.customPreBellAudioName && (
+                  <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                    <span className="truncate max-w-40 font-medium">
+                      {settings.customPreBellAudioName}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Hapus audio Pra-Bel kustom"
+                      onClick={() =>
+                        onUpdateSettings({
+                          ...settings,
+                          preBellChime: 'pre_bell_ping',
+                          customPreBellAudioDataUrl: null,
+                          customPreBellAudioName: null,
+                        })
+                      }
+                      className="text-red-600 dark:text-red-400 hover:text-red-800 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Pre-Bell Volume Slider */}
+            <div>
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="pre-bell-volume-range">
+                  Volume Sound Pra-Bel
+                </label>
+                <span className="font-mono tabular-nums text-blue-700 dark:text-sky-400">
+                  {Math.round(
+                    (typeof settings.preBellVolume === 'number'
+                      ? settings.preBellVolume
+                      : 0.75) * 100
+                  )}
+                  %
+                </span>
+              </div>
               <input
-                type="checkbox"
-                checked={settings.preBellEnabled}
+                id="pre-bell-volume-range"
+                data-testid="pre-bell-volume-range"
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                disabled={!settings.preBellEnabled}
+                value={
+                  typeof settings.preBellVolume === 'number'
+                    ? settings.preBellVolume
+                    : 0.75
+                }
                 onChange={(e) =>
                   onUpdateSettings({
                     ...settings,
-                    preBellEnabled: e.target.checked,
+                    preBellVolume: Number(e.target.value),
                   })
                 }
-                className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600"
+                className="w-full accent-blue-700 dark:accent-sky-400 disabled:opacity-45"
               />
-              <span>Aktifkan Pra-Bel</span>
-            </label>
+            </div>
 
-            <select
-              aria-label="Menit sebelum bel berbunyi"
-              disabled={!settings.preBellEnabled}
-              value={settings.preBellMinutesBefore}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  preBellMinutesBefore: Number(e.target.value),
-                })
-              }
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-50"
-            >
-              <option value={1}>1 menit sebelum</option>
-              <option value={2}>2 menit sebelum</option>
-              <option value={3}>3 menit sebelum</option>
-              <option value={5}>5 menit sebelum</option>
-            </select>
+            {/* Optional Spoken Reminder on Pre-Bell */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="pre-bell-speak-toggle"
+                  disabled={!settings.preBellEnabled}
+                  checked={Boolean(settings.preBellSpeakEnabled)}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      preBellSpeakEnabled: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Sertakan Pengumuman Suara Singkat Setelah Sound Pra-Bel</span>
+              </label>
+
+              {settings.preBellSpeakEnabled && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Gunakan variabel <code className="font-mono">{'{menit}'}</code> &amp; <code className="font-mono">{'{sesi}'}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAutoTranslatePreBell((prev) => !prev)}
+                      className="text-[11px] font-semibold text-blue-700 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {autoTranslatePreBell ? 'Auto-Terjemah EN: Aktif' : 'Edit EN Manual'}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    aria-label="Teks Pengingat Pra-Bel Indonesia"
+                    data-testid="pre-bell-text-id"
+                    value={
+                      settings.preBellCustomTextId ??
+                      DEFAULT_AUDIO_SETTINGS.preBellCustomTextId ??
+                      ''
+                    }
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      onUpdateSettings({
+                        ...settings,
+                        preBellCustomTextId: nextId,
+                        ...(autoTranslatePreBell
+                          ? { preBellCustomTextEn: translateIdToEn(nextId) }
+                          : {}),
+                      });
+                    }}
+                    className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    placeholder="Perhatian, {menit} menit lagi memasuki {sesi}."
+                  />
+                  <input
+                    type="text"
+                    aria-label="Teks Pengingat Pra-Bel Inggris"
+                    data-testid="pre-bell-text-en"
+                    value={
+                      settings.preBellCustomTextEn ??
+                      DEFAULT_AUDIO_SETTINGS.preBellCustomTextEn ??
+                      ''
+                    }
+                    onChange={(e) => {
+                      setAutoTranslatePreBell(false);
+                      onUpdateSettings({
+                        ...settings,
+                        preBellCustomTextEn: e.target.value,
+                      });
+                    }}
+                    className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    placeholder="Attention please, {minutes} minutes remaining until {session}."
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="test-advance-ping-btn"
+                onClick={() => {
+                  const cfg = resolvePreBellSoundConfig(settings);
+                  if (settings.preBellSpeakEnabled) {
+                    const sampleId = formatPreBellAnnouncement(
+                      settings.preBellCustomTextId?.trim() ||
+                        DEFAULT_AUDIO_SETTINGS.preBellCustomTextId ||
+                        'Perhatian, {menit} menit lagi memasuki {sesi}.',
+                      settings.preBellMinutesBefore,
+                      'Jam Pelajaran Berikutnya'
+                    );
+                    const sampleEn = formatPreBellAnnouncement(
+                      settings.preBellCustomTextEn?.trim() ||
+                        DEFAULT_AUDIO_SETTINGS.preBellCustomTextEn ||
+                        'Attention please, {minutes} minutes remaining until {session}.',
+                      settings.preBellMinutesBefore,
+                      'the next period'
+                    );
+                    onTestFullSequence({
+                      title: 'Tes Pengingat Pra-Bel (Advance Ping)',
+                      source: 'pre_bell',
+                      textId: sampleId,
+                      textEn: sampleEn,
+                      openingChimeOverride: cfg.preset,
+                      customOpeningDataUrlOverride: cfg.customDataUrl,
+                      customOpeningNotesOverride: cfg.customNotes,
+                      bellVolumeOverride: cfg.volume,
+                      skipClosingChime: true,
+                    });
+                  } else {
+                    onPreviewChime(
+                      cfg.preset,
+                      cfg.customDataUrl,
+                      cfg.customNotes,
+                      cfg.volume
+                    );
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/50 px-3.5 py-2 text-xs font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-sky-900/50 transition-colors cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                Tes Pengingat Pra-Bel (Advance Ping)
+              </button>
+              {bellMuted && (
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  Suara bel utama dinonaktifkan; tombol ini tetap dapat memutar pratinjau Pra-Bel.
+                </span>
+              )}
+            </div>
           </div>
         </section>
 
         <section
           aria-label="Pengaturan Jalan di Latar Belakang"
-          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4"
+          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <div>

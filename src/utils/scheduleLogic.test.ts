@@ -6,13 +6,17 @@ import {
   findPreBellMatch,
   formatClock24,
   formatCountdown,
+  formatPreBellAnnouncement,
   getDayKeyFromDate,
+  getRecentHistoryEntries,
   getSessionStatus,
   inferGenderHintFromVoiceUri,
   isEnglishVoiceLang,
   isIndonesianVoiceLang,
+  MAX_RECENT_HISTORY_ROWS,
   parseBackupPayload,
   parseTimeToSeconds,
+  resolvePreBellSoundConfig,
   selectBestVoiceFromList,
   shiftDayScheduleTime,
   shiftTimeString,
@@ -369,4 +373,116 @@ test('selectBestVoiceFromList matches exact URI or preserves Laptop gender hint 
   assert.equal(bestEn?.voiceURI, 'en-us-x-tpf-local');
 });
 
+test('buildPlaybackSteps propagates custom_notes for user-edited bell melodies', () => {
+  const composedSettings: AudioSettings = {
+    ...baseSettings,
+    openingChime: 'custom_notes',
+    closingChime: 'custom_notes',
+    customOpeningNotes: [
+      {
+        id: 'n1',
+        noteName: 'C5',
+        freq: 523.25,
+        startOffsetSec: 0,
+        durationSec: 0.6,
+        waveform: 'sine',
+        gainScale: 0.9,
+      },
+    ],
+    customClosingNotes: [
+      {
+        id: 'n2',
+        noteName: 'G4',
+        freq: 392,
+        startOffsetSec: 0,
+        durationSec: 0.8,
+        waveform: 'triangle',
+        gainScale: 1,
+      },
+    ],
+  };
+
+  const steps = buildPlaybackSteps(
+    {
+      title: 'Tes Nada Kustom',
+      source: 'preview',
+      bellTone: 'pergantian',
+      textId: 'Perhatian, tes nada buatan sendiri.',
+      textEn: 'Attention please, custom chime note test.',
+    },
+    composedSettings
+  );
+
+  assert.equal(steps[0].stage, 'opening_chime');
+  assert.equal(steps[0].chimePreset, 'custom_notes');
+  assert.equal(steps[0].customNotes?.[0]?.freq, 523.25);
+
+  const closingStep = steps[steps.length - 1];
+  assert.equal(closingStep.stage, 'closing_chime');
+  assert.equal(closingStep.chimePreset, 'custom_notes');
+  assert.equal(closingStep.customNotes?.[0]?.waveform, 'triangle');
+});
+
+test('getRecentHistoryEntries caps list strictly at 15 newest rows', () => {
+  const rows = Array.from({ length: 24 }, (_, idx) => ({ id: `row-${idx + 1}` }));
+  const recent = getRecentHistoryEntries(rows);
+  assert.equal(recent.length, MAX_RECENT_HISTORY_ROWS);
+  assert.equal(recent.length, 15);
+  assert.equal(recent[0].id, 'row-1');
+  assert.equal(recent[14].id, 'row-15');
+});
+
+test('resolvePreBellSoundConfig and formatPreBellAnnouncement respect custom sound, volume, and placeholders', () => {
+  const customPreBell: AudioSettings = {
+    ...baseSettings,
+    preBellChime: 'pre_bell_harp',
+    preBellVolume: 0.65,
+    preBellMinutesBefore: 7,
+  };
+  const resolved = resolvePreBellSoundConfig(customPreBell);
+  assert.equal(resolved.preset, 'pre_bell_harp');
+  assert.equal(resolved.volume, 0.65);
+
+  const customNotePreBell: AudioSettings = {
+    ...baseSettings,
+    preBellChime: 'custom_notes',
+    customPreBellNotes: [
+      {
+        id: 'pb1',
+        noteName: 'E5',
+        freq: 659.25,
+        startOffsetSec: 0,
+        durationSec: 0.5,
+        waveform: 'triangle',
+        gainScale: 0.7,
+      },
+    ],
+  };
+  const resolvedNotes = resolvePreBellSoundConfig(customNotePreBell);
+  assert.equal(resolvedNotes.preset, 'custom_notes');
+  assert.equal(resolvedNotes.customNotes?.[0]?.freq, 659.25);
+
+  const formatted = formatPreBellAnnouncement(
+    'Perhatian, {menit} menit lagi memasuki {sesi}.',
+    7,
+    'Upacara Bendera'
+  );
+  assert.equal(formatted, 'Perhatian, 7 menit lagi memasuki Upacara Bendera.');
+
+  const preSteps = buildPlaybackSteps(
+    {
+      title: 'Pra-Bel Upacara',
+      source: 'pre_bell',
+      textId: formatted,
+      textEn: 'Attention please, 7 minutes until Flag Ceremony.',
+      openingChimeOverride: 'pre_bell_harp',
+      bellVolumeOverride: 0.65,
+      skipClosingChime: true,
+    },
+    customPreBell
+  );
+  assert.equal(preSteps[0].chimePreset, 'pre_bell_harp');
+  assert.equal(preSteps[0].volumeOverride, 0.65);
+  assert.equal(preSteps.some((s) => s.stage === 'closing_chime'), false);
+});
 
