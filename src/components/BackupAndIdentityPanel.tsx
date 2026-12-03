@@ -4,6 +4,8 @@ import {
   Building2,
   CheckCircle2,
   Download,
+  Music,
+  Play,
   RotateCcw,
   Trash2,
   Upload,
@@ -13,6 +15,7 @@ import type {
   AudioSettings,
   AuthSession,
   BackupPayload,
+  ChimePresetId,
   CustomAnnouncementPreset,
   ProfileSchedulesMap,
   ScheduleProfileId,
@@ -22,7 +25,11 @@ import type {
   SyncStatusInfo,
   WeeklySchedule,
 } from '../types/bell';
+import { audioEngine } from '../utils/audioEngine';
+import { compressAudioFileToDataUrl } from '../utils/audioMedia';
+import { CHIME_PRESET_LABELS } from '../utils/categoryMeta';
 import { parseBackupPayload } from '../utils/scheduleLogic';
+import type { GlobalOpeningSoundConfig } from '../utils/storage';
 import { DatabaseSyncPanel } from './DatabaseSyncPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -43,6 +50,8 @@ interface BackupAndIdentityPanelProps {
   syncStatus: SyncStatusInfo;
   isOnline: boolean;
   onUpdateIdentity: (next: SchoolIdentity) => void;
+  openingSound?: GlobalOpeningSoundConfig;
+  onUpdateOpeningSound?: (next: GlobalOpeningSoundConfig) => void;
   onImportBackup: (payload: BackupPayload) => void;
   onResetDefaults: () => void;
   onUpdateSyncConfig: (next: SyncConfig) => void;
@@ -50,6 +59,22 @@ interface BackupAndIdentityPanelProps {
   onSignOutGoogle: () => void;
   onPullFromAppsScript: () => void;
 }
+
+const OPENING_CHIME_OPTIONS: ChimePresetId[] = [
+  'westminster',
+  'big_ben_full',
+  'carillon_royal',
+  'japanese_school',
+  'chime_asc',
+  'chime_double',
+  'chime_soft_triad',
+  'marimba_warm',
+  'crystal_arpeggio',
+  'gong_nusantara',
+  'fanfare_ceremony',
+  'digital_beeps',
+  'custom',
+];
 
 export function BackupAndIdentityPanel({
   activeSubMenu,
@@ -66,6 +91,8 @@ export function BackupAndIdentityPanel({
   syncStatus,
   isOnline,
   onUpdateIdentity,
+  openingSound,
+  onUpdateOpeningSound,
   onImportBackup,
   onResetDefaults,
   onUpdateSyncConfig,
@@ -84,6 +111,7 @@ export function BackupAndIdentityPanel({
     message: string;
   } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [processingAudio, setProcessingAudio] = useState(false);
 
   const compressImageToDataUrl = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -162,6 +190,50 @@ export function BackupAndIdentityPanel({
         message: 'Gagal memproses file logo yang dipilih.',
       });
     }
+  };
+
+  const handleOpeningSoundUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    setFeedback(null);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdateOpeningSound) return;
+
+    setProcessingAudio(true);
+    try {
+      const processed = await compressAudioFileToDataUrl(file);
+      onUpdateOpeningSound({
+        preset: 'custom',
+        dataUrl: processed.dataUrl,
+        name: processed.name,
+      });
+      setFeedback({
+        type: 'success',
+        message: processed.wasCompressed
+          ? `Sound opening "${processed.name}" berhasil dioptimalkan & disimpan ke semua perangkat.`
+          : `Sound opening "${processed.name}" berhasil diunggah dan disinkronkan.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memproses file audio opening.',
+      });
+    } finally {
+      setProcessingAudio(false);
+    }
+  };
+
+  const handlePreviewGlobalOpening = async () => {
+    const activePreset = openingSound?.preset ?? 'westminster';
+    const customUrl = openingSound?.dataUrl ?? null;
+    await audioEngine.unlock();
+    await audioEngine.playChimePreview(
+      activePreset,
+      customUrl,
+      audioSettings.bellVolume
+    );
   };
 
   const handleExportJson = () => {
@@ -398,6 +470,129 @@ export function BackupAndIdentityPanel({
               )}
             </div>
           </div>
+
+          {isMasterAdmin && onUpdateOpeningSound && (
+            <div
+              data-testid="master-opening-sound-section"
+              className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Music className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Sound Opening Aplikasi (Layar Pembuka)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Ubah suara opening saat aplikasi pertama dibuka atau unggah file MP3/WAV langsung dari perangkat Anda. Tersinkron ke semua perangkat.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="preview-opening-sound-btn"
+                  onClick={() => void handlePreviewGlobalOpening()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/50 px-3.5 py-2 text-xs font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  Putar Pratinjau
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                <div>
+                  <label
+                    htmlFor="master-opening-sound-select"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Pilihan Nada / Sumber Sound Opening
+                  </label>
+                  <select
+                    id="master-opening-sound-select"
+                    data-testid="opening-sound-preset-select"
+                    value={openingSound?.preset ?? 'westminster'}
+                    onChange={(e) => {
+                      const nextPreset = e.target.value as ChimePresetId;
+                      onUpdateOpeningSound({
+                        preset: nextPreset,
+                        dataUrl:
+                          nextPreset === 'custom'
+                            ? openingSound?.dataUrl ?? null
+                            : null,
+                        name:
+                          nextPreset === 'custom'
+                            ? openingSound?.name ?? null
+                            : null,
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                  >
+                    {OPENING_CHIME_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {CHIME_PRESET_LABELS[opt]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex items-center gap-2 rounded-lg bg-blue-700 dark:bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white dark:text-slate-950 hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    {processingAudio
+                      ? 'Mengoptimalkan Audio...'
+                      : 'Unggah Sound Opening (MP3/WAV)'}
+                    <input
+                      data-testid="upload-opening-sound-input"
+                      type="file"
+                      accept="audio/*"
+                      disabled={processingAudio}
+                      onChange={(e) => void handleOpeningSoundUpload(e)}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {(openingSound?.dataUrl || openingSound?.preset !== 'westminster') && (
+                    <button
+                      type="button"
+                      data-testid="reset-opening-sound-btn"
+                      onClick={() => {
+                        onUpdateOpeningSound({
+                          preset: 'westminster',
+                          dataUrl: null,
+                          name: null,
+                        });
+                        setFeedback({
+                          type: 'success',
+                          message:
+                            'Sound opening dikembalikan ke bawaan awal (Westminster Chimes).',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Reset ke Default
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {openingSound?.preset === 'custom' && openingSound.dataUrl ? (
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">
+                    Audio Kustom Aktif: {openingSound.name || 'File Audio Unggahan'}
+                  </span>
+                  <span className="font-mono text-[11px] shrink-0">
+                    Tersinkron Cloud
+                  </span>
+                </div>
+              ) : openingSound?.preset === 'custom' && !openingSound.dataUrl ? (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Silakan pilih file audio dari perangkat Anda untuk mengaktifkan sound opening kustom.
+                </p>
+              ) : null}
+            </div>
+          )}
         </section>
       )}
 

@@ -152,6 +152,58 @@ export async function verifyPassword(
   return diff === 0;
 }
 
+export async function sha256Hex(input: string): Promise<string> {
+  const enc = new TextEncoder().encode(input.trim().toLowerCase());
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', enc);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export function normalizeLoginIdentifier(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function normalizeUsernameSlug(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '');
+}
+
+export function findMatchingSchoolAccount(
+  accounts: SchoolAccount[],
+  rawIdentifier: string
+): SchoolAccount | undefined {
+  const cleanIdent = normalizeLoginIdentifier(rawIdentifier);
+  if (!cleanIdent) return undefined;
+
+  const exact = accounts.find(
+    (acc) =>
+      acc.username.trim().toLowerCase() === cleanIdent ||
+      acc.email.trim().toLowerCase() === cleanIdent
+  );
+  if (exact) return exact;
+
+  if (!cleanIdent.includes('@')) {
+    const slug = normalizeUsernameSlug(rawIdentifier);
+    if (slug.length >= 3) {
+      const bySlug = accounts.find(
+        (acc) => normalizeUsernameSlug(acc.username) === slug
+      );
+      if (bySlug) return bySlug;
+    }
+
+    const bySchoolName = accounts.filter(
+      (acc) => acc.schoolName.trim().toLowerCase() === cleanIdent
+    );
+    if (bySchoolName.length === 1) {
+      return bySchoolName[0];
+    }
+  }
+
+  return undefined;
+}
+
 export function evaluateSchoolLoginEligibility(
   account: SchoolAccount | undefined,
   passwordValid: boolean

@@ -21,6 +21,7 @@ import type {
 } from '../types/bell';
 import {
   evaluateSchoolLoginEligibility,
+  findMatchingSchoolAccount,
   generateUsernameFromSchoolName,
   hashPassword,
   isMasterAdminEmail,
@@ -36,8 +37,9 @@ interface LoginScreenProps {
   appearance: AppearanceSettings;
   showAuthorCredit: boolean;
   masterLogoDataUrl?: string | null;
+  externalRedirectError?: string | null;
   onRegisterSchool: (newAccount: SchoolAccount) => Promise<void> | void;
-  onSyncAccountsLookup: () => Promise<SchoolAccount[]>;
+  onSyncAccountsLookup: (identifier?: string) => Promise<SchoolAccount[]>;
   onLoginSuccess: (session: AuthSession) => void;
 }
 
@@ -46,6 +48,7 @@ export function LoginScreen({
   appearance,
   showAuthorCredit,
   masterLogoDataUrl,
+  externalRedirectError,
   onRegisterSchool,
   onSyncAccountsLookup,
   onLoginSuccess,
@@ -86,8 +89,8 @@ export function LoginScreen({
     setLoginError(null);
     setLoginNotice(null);
 
-    const cleanIdent = identifier.trim().toLowerCase();
-    if (!cleanIdent || !password) {
+    const rawIdent = identifier.trim();
+    if (!rawIdent || !password) {
       setLoginError('Masukkan username/email dan password Anda.');
       return;
     }
@@ -96,7 +99,7 @@ export function LoginScreen({
     try {
       let latestAccounts = schoolAccounts;
       try {
-        const refreshed = await onSyncAccountsLookup();
+        const refreshed = await onSyncAccountsLookup(rawIdent);
         if (refreshed.length > 0) {
           latestAccounts = refreshed;
         }
@@ -104,11 +107,7 @@ export function LoginScreen({
         // Offline fallback to cached local accounts
       }
 
-      const account = latestAccounts.find(
-        (acc) =>
-          acc.username.toLowerCase() === cleanIdent ||
-          acc.email.toLowerCase() === cleanIdent
-      );
+      const account = findMatchingSchoolAccount(latestAccounts, rawIdent);
 
       const passwordValid = account
         ? await verifyPassword(password, account.passwordHash)
@@ -141,7 +140,14 @@ export function LoginScreen({
     setLoginNotice(null);
     setSubmittingGoogle(true);
     try {
-      const user = await signInWithGoogleOnce();
+      const { user, redirected } = await signInWithGoogleOnce();
+      if (redirected) {
+        return;
+      }
+      if (!user) {
+        setLoginError('Gagal memperoleh sesi Google. Silakan coba lagi.');
+        return;
+      }
       if (!isMasterAdminEmail(user.email)) {
         await signOutFirebase().catch(() => {});
         setLoginError(
@@ -160,11 +166,13 @@ export function LoginScreen({
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : '';
       if (msg.includes('popup-closed-by-user')) {
         setLoginError('Jendela login Google ditutup sebelum selesai.');
       } else if (msg.includes('unauthorized-domain')) {
         setLoginError(
-          'Domain ini belum diotorisasi di Firebase Console untuk login Google.'
+          `Domain "${host}" belum diotorisasi di Firebase Console → Authentication → Authorized Domains.`
         );
       } else {
         setLoginError('Gagal masuk menggunakan akun Google. Silakan coba lagi.');
@@ -521,7 +529,7 @@ export function LoginScreen({
           </div>
 
           {showAuthorCredit && (
-            <p className="text-center text-xs font-medium text-slate-500 dark:text-slate-400">
+            <p className="text-center text-[10.5px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap tracking-tight">
               Application Created By: Tamtowi Yahya
             </p>
           )}
@@ -556,14 +564,14 @@ export function LoginScreen({
 
         {/* Single Unified Login Card (Confidential Google Sign-In) */}
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shadow-lg p-6 space-y-5">
-          {loginError && (
+          {(loginError || externalRedirectError) && (
             <div
               role="alert"
               data-testid="login-error"
               className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:text-red-200 flex items-start gap-2"
             >
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{loginError}</span>
+              <span>{loginError || externalRedirectError}</span>
             </div>
           )}
 
@@ -697,7 +705,7 @@ export function LoginScreen({
         </div>
 
         {showAuthorCredit && (
-          <p className="text-center text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-center text-[10.5px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap tracking-tight">
             Application Created By: Tamtowi Yahya
           </p>
         )}

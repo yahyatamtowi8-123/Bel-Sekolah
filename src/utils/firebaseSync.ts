@@ -3,14 +3,17 @@ import {
   GoogleAuthProvider,
   browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -30,15 +33,22 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AudioSettings,
   BroadcastLogEntry,
+  ChimePresetId,
   CustomAnnouncementPreset,
   GlobalAppSettings,
   ProfileSchedulesMap,
   ScheduleProfileId,
+  SchoolAccount,
   SchoolActivityEntry,
   SchoolIdentity,
   SyncConfig,
   WeeklySchedule,
 } from '../types/bell';
+import {
+  normalizeLoginIdentifier,
+  normalizeUsernameSlug,
+  sha256Hex,
+} from './authLogic';
 import { ORDERED_DAYS, sortScheduleItems } from './scheduleLogic';
 
 export enum OperationType {
@@ -139,12 +149,67 @@ export function subscribeAuthUser(
   return onAuthStateChanged(auth, callback);
 }
 
-export async function signInWithGoogleOnce(): Promise<User> {
-  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+function isInsideIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function isMobileOrStandaloneBrowser(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  const standalone =
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+  const ua = navigator.userAgent || '';
+  const isMobileUa =
+    /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(ua);
+  return standalone || isMobileUa;
+}
+
+export async function consumeGoogleRedirectResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
+}
+
+export async function signInWithGoogleOnce(): Promise<{
+  user: User | null;
+  redirected: boolean;
+}> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  return cred.user;
+
+  // Note: Do NOT await setPersistence right before signInWithPopup/Redirect so mobile click gesture activation stays intact.
+  if (!isInsideIframe() && isMobileOrStandaloneBrowser()) {
+    await signInWithRedirect(auth, provider);
+    return { user: null, redirected: true };
+  }
+
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return { user: cred.user, redirected: false };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const shouldFallbackRedirect =
+      !isInsideIframe() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-blocked'));
+    if (shouldFallbackRedirect) {
+      await signInWithRedirect(auth, provider);
+      return { user: null, redirected: true };
+    }
+    throw err;
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -470,8 +535,97 @@ function toIsoStringSafe(value: unknown, fallback: string): string {
   return fallback;
 }
 
+export async function pushSchoolAuthLookupEntries(
+  account: SchoolAccount
+): Promise<void> {
+  const safeSchoolId = account.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const cleanUsername = normalizeUsernameSlug(account.username).slice(0, 40);
+  if (cleanUsername.length < 3 || !account.passwordHash) return;
+
+  const lookupKeys = [`u_${cleanUsername}`];
+  const cleanEmail = account.email.trim().toLowerCase();
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const emailHash = await sha256Hex(cleanEmail);
+    lookupKeys.push(`e_${emailHash.slice(0, 64)}`);
+  }
+
+  for (const key of lookupKeys) {
+    const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const path = `schoolAuthLookup/${safeKey}`;
+    try {
+      await setDoc(doc(db, 'schoolAuthLookup', safeKey), {
+        id: safeKey,
+        schoolId: safeSchoolId,
+        username: cleanUsername,
+        schoolName: clampString(account.schoolName, 140) || cleanUsername,
+        passwordHash: clampString(account.passwordHash, 200),
+        status: account.status,
+        role: 'school_admin' as const,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function fetchSchoolAuthLookupFromFirestore(
+  rawIdentifier: string
+): Promise<SchoolAccount | null> {
+  const cleanIdent = normalizeLoginIdentifier(rawIdentifier);
+  if (!cleanIdent) return null;
+
+  const candidateKeys: string[] = [];
+  if (cleanIdent.includes('@')) {
+    const emailHash = await sha256Hex(cleanIdent);
+    candidateKeys.push(`e_${emailHash.slice(0, 64)}`);
+  } else {
+    const slug = normalizeUsernameSlug(rawIdentifier);
+    if (slug.length >= 3 && slug.length <= 40) {
+      candidateKeys.push(`u_${slug}`);
+    }
+  }
+
+  for (const key of candidateKeys) {
+    try {
+      const snap = await getDoc(doc(db, 'schoolAuthLookup', key));
+      if (snap.exists()) {
+        const d = snap.data();
+        if (
+          typeof d.schoolId === 'string' &&
+          typeof d.username === 'string' &&
+          typeof d.passwordHash === 'string'
+        ) {
+          const nowIso = new Date().toISOString();
+          return {
+            id: d.schoolId,
+            username: d.username,
+            schoolName:
+              typeof d.schoolName === 'string' ? d.schoolName : d.username,
+            npsn: '00000000',
+            email: cleanIdent.includes('@') ? cleanIdent : '',
+            phone: '',
+            passwordHash: d.passwordHash,
+            status:
+              d.status === 'approved' || d.status === 'rejected'
+                ? d.status
+                : 'pending',
+            role: 'school_admin',
+            createdAt: nowIso,
+            updatedAt: toIsoStringSafe(d.updatedAt, nowIso),
+          };
+        }
+      }
+    } catch {
+      // Continue silently so Apps Script or local cache can still resolve
+    }
+  }
+
+  return null;
+}
+
 export async function pushSchoolAccountToFirestore(
-  account: import('../types/bell').SchoolAccount
+  account: SchoolAccount
 ): Promise<void> {
   const safeId = account.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schoolAccounts/${safeId}`;
@@ -479,10 +633,10 @@ export async function pushSchoolAccountToFirestore(
 
   const basePayload = {
     id: safeId,
-    username: clampString(account.username.toLowerCase(), 40),
+    username: clampString(account.username.trim().toLowerCase(), 40),
     schoolName: clampString(account.schoolName, 140),
     npsn: clampString(account.npsn, 8),
-    email: clampString(account.email, 160),
+    email: clampString(account.email.trim().toLowerCase(), 160),
     phone: clampString(account.phone, 30),
     passwordHash: clampString(account.passwordHash, 200),
     status: account.status,
@@ -505,13 +659,14 @@ export async function pushSchoolAccountToFirestore(
         updatedAt: serverTimestamp(),
       });
     }
+    await pushSchoolAuthLookupEntries(account);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function syncSchoolAccountsToFirestore(
-  accounts: import('../types/bell').SchoolAccount[]
+  accounts: SchoolAccount[]
 ): Promise<void> {
   for (const acc of accounts) {
     await pushSchoolAccountToFirestore(acc);
@@ -519,12 +674,12 @@ export async function syncSchoolAccountsToFirestore(
 }
 
 export async function loadSchoolAccountsFromFirestore(): Promise<
-  import('../types/bell').SchoolAccount[]
+  SchoolAccount[]
 > {
   const path = 'schoolAccounts';
   try {
     const snaps = await getDocs(collection(db, 'schoolAccounts'));
-    const list: import('../types/bell').SchoolAccount[] = [];
+    const list: SchoolAccount[] = [];
     const nowIso = new Date().toISOString();
     snaps.forEach((docSnap) => {
       const d = docSnap.data();
@@ -560,13 +715,28 @@ export async function loadSchoolAccountsFromFirestore(): Promise<
 }
 
 export async function deleteSchoolAccountFromFirestore(
-  schoolId: string
+  schoolId: string,
+  account?: SchoolAccount
 ): Promise<void> {
   const safeId = schoolId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schoolAccounts/${safeId}`;
   try {
-    const { deleteDoc } = await import('firebase/firestore');
     await deleteDoc(doc(db, 'schoolAccounts', safeId));
+    if (account) {
+      const cleanUser = normalizeUsernameSlug(account.username).slice(0, 40);
+      if (cleanUser.length >= 3) {
+        await deleteDoc(doc(db, 'schoolAuthLookup', `u_${cleanUser}`)).catch(
+          () => {}
+        );
+      }
+      const cleanEmail = account.email.trim().toLowerCase();
+      if (cleanEmail && cleanEmail.includes('@')) {
+        const emailHash = await sha256Hex(cleanEmail);
+        await deleteDoc(
+          doc(db, 'schoolAuthLookup', `e_${emailHash.slice(0, 64)}`)
+        ).catch(() => {});
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -582,11 +752,26 @@ export async function pushGlobalSettingsToFirestore(
     settings.masterLogoDataUrl.length <= 180000
       ? settings.masterLogoDataUrl
       : null;
+  const safeOpeningData =
+    settings.openingSoundDataUrl &&
+    settings.openingSoundDataUrl.length <= 650000
+      ? settings.openingSoundDataUrl
+      : null;
+  const safeOpeningPreset = clampString(
+    settings.openingSoundPreset || (safeOpeningData ? 'custom' : 'westminster'),
+    40
+  );
+  const safeOpeningName = settings.openingSoundName
+    ? clampString(settings.openingSoundName, 160)
+    : null;
 
   try {
     await setDoc(doc(db, 'appSettings', 'global'), {
       showAuthorCredit: Boolean(settings.showAuthorCredit),
       masterLogoDataUrl: safeLogo,
+      openingSoundPreset: safeOpeningPreset,
+      openingSoundDataUrl: safeOpeningData,
+      openingSoundName: safeOpeningName,
       appsScriptUrl: clampString(settings.appsScriptUrl.trim(), 400),
       spreadsheetUrl: clampString(settings.spreadsheetUrl.trim(), 400),
       updatedBy: clampString(updatedByEmail || 'master_admin', 160),
@@ -597,29 +782,50 @@ export async function pushGlobalSettingsToFirestore(
   }
 }
 
+function mapGlobalSettingsDoc(
+  d: Record<string, unknown>
+): Partial<GlobalAppSettings> {
+  return {
+    showAuthorCredit:
+      typeof d.showAuthorCredit === 'boolean'
+        ? d.showAuthorCredit
+        : undefined,
+    masterLogoDataUrl:
+      typeof d.masterLogoDataUrl === 'string'
+        ? d.masterLogoDataUrl
+        : d.masterLogoDataUrl === null
+        ? null
+        : undefined,
+    openingSoundPreset:
+      typeof d.openingSoundPreset === 'string'
+        ? (d.openingSoundPreset as ChimePresetId)
+        : undefined,
+    openingSoundDataUrl:
+      typeof d.openingSoundDataUrl === 'string'
+        ? d.openingSoundDataUrl
+        : d.openingSoundDataUrl === null
+        ? null
+        : undefined,
+    openingSoundName:
+      typeof d.openingSoundName === 'string'
+        ? d.openingSoundName
+        : d.openingSoundName === null
+        ? null
+        : undefined,
+    appsScriptUrl:
+      typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
+    spreadsheetUrl:
+      typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
+  };
+}
+
 export async function fetchGlobalSettingsFromFirestore(): Promise<
   Partial<GlobalAppSettings> | null
 > {
   try {
     const snap = await getDoc(doc(db, 'appSettings', 'global'));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      showAuthorCredit:
-        typeof d.showAuthorCredit === 'boolean'
-          ? d.showAuthorCredit
-          : undefined,
-      masterLogoDataUrl:
-        typeof d.masterLogoDataUrl === 'string'
-          ? d.masterLogoDataUrl
-          : d.masterLogoDataUrl === null
-          ? null
-          : undefined,
-      appsScriptUrl:
-        typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
-      spreadsheetUrl:
-        typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
-    };
+    return mapGlobalSettingsDoc(snap.data() as Record<string, unknown>);
   } catch {
     return null;
   }
@@ -632,23 +838,7 @@ export function subscribeGlobalSettings(
     doc(db, 'appSettings', 'global'),
     (snap) => {
       if (!snap.exists()) return;
-      const d = snap.data();
-      onChange({
-        showAuthorCredit:
-          typeof d.showAuthorCredit === 'boolean'
-            ? d.showAuthorCredit
-            : undefined,
-        masterLogoDataUrl:
-          typeof d.masterLogoDataUrl === 'string'
-            ? d.masterLogoDataUrl
-            : d.masterLogoDataUrl === null
-            ? null
-            : undefined,
-        appsScriptUrl:
-          typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
-        spreadsheetUrl:
-          typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
-      });
+      onChange(mapGlobalSettingsDoc(snap.data() as Record<string, unknown>));
     },
     () => {
       // Ignore quietly when offline

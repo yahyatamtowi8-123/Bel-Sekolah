@@ -230,17 +230,36 @@
     },
     "AppGlobalSettings": {
       "title": "AppGlobalSettings",
-      "description": "Non-PII global application branding logo, author credit switch, and shared Apps Script sync URLs managed by Master Admin.",
+      "description": "Non-PII global application branding logo, global opening sound, author credit switch, and shared Apps Script sync URLs managed by Master Admin.",
       "type": "object",
       "properties": {
         "showAuthorCredit": { "type": "boolean" },
         "masterLogoDataUrl": { "type": "string", "maxLength": 180000 },
+        "openingSoundPreset": { "type": "string", "maxLength": 40 },
+        "openingSoundDataUrl": { "type": "string", "maxLength": 650000 },
+        "openingSoundName": { "type": "string", "maxLength": 160 },
         "appsScriptUrl": { "type": "string", "maxLength": 400 },
         "spreadsheetUrl": { "type": "string", "maxLength": 400 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["showAuthorCredit", "updatedBy", "updatedAt"]
+    },
+    "SchoolAuthLookup": {
+      "title": "SchoolAuthLookup",
+      "description": "Non-PII school credential verification lookup keyed deterministically by username slug or SHA-256 email hash for cross-device school login without exposing PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9_]+$" },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "role": { "type": "string", "enum": ["school_admin"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "username", "schoolName", "passwordHash", "status", "role", "updatedAt"]
     },
     "SchoolActivity": {
       "title": "SchoolActivity",
@@ -294,9 +313,13 @@
       "schema": { "$ref": "#/entities/SchoolAccount" },
       "description": "School admin account registry managed and confirmed by Master Admin."
     },
+    "/schoolAuthLookup/{lookupKey}": {
+      "schema": { "$ref": "#/entities/SchoolAuthLookup" },
+      "description": "Non-PII school login verification lookup documents (u_{username} and e_{sha256_email}) managed by Master Admin."
+    },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AppGlobalSettings" },
-      "description": "Global application appearance, login logo, and shared Apps Script/Spreadsheet configuration managed exclusively by Master Admin."
+      "description": "Global application appearance, login logo, opening sound, and shared Apps Script/Spreadsheet configuration managed exclusively by Master Admin."
     },
     "/schoolActivities/{activityId}": {
       "schema": { "$ref": "#/entities/SchoolActivity" },

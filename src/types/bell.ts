@@ -160,11 +160,25 @@ export interface SchoolActivityEntry {
   description: string;
 }
 
+export interface SchoolAuthLookupRecord {
+  id: string;
+  schoolId: string;
+  username: string;
+  schoolName: string;
+  passwordHash: string;
+  status: SchoolApprovalStatus;
+  role: 'school_admin';
+  updatedAt: string;
+}
+
 export interface GlobalAppSettings {
   showAuthorCredit: boolean;
   masterLogoDataUrl: string | null;
   appsScriptUrl: string;
   spreadsheetUrl: string;
+  openingSoundPreset?: ChimePresetId;
+  openingSoundDataUrl?: string | null;
+  openingSoundName?: string | null;
 }
 
 export interface BroadcastLogEntry {

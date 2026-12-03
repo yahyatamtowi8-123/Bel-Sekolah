@@ -9,6 +9,7 @@ import type {
   AudioSettings,
   AuthSession,
   BroadcastLogEntry,
+  ChimePresetId,
   CustomAnnouncementPreset,
   ProfileSchedulesMap,
   ScheduleProfileId,
@@ -36,6 +37,7 @@ const STORAGE_KEYS = {
   APPEARANCE: 'bel_sekolah_appearance_v1',
   GLOBAL_AUTHOR_CREDIT: 'bel_sekolah_global_author_credit_v1',
   GLOBAL_MASTER_LOGO: 'bel_sekolah_global_master_logo_v1',
+  GLOBAL_OPENING_SOUND: 'bel_sekolah_global_opening_sound_v1',
   SCHOOL_ACTIVITIES: 'bel_sekolah_activities_v1',
 };
 
@@ -130,6 +132,37 @@ export function saveGlobalMasterLogo(logoDataUrl: string | null): void {
     } else {
       localStorage.setItem(STORAGE_KEYS.GLOBAL_MASTER_LOGO, logoDataUrl);
     }
+  } catch {
+    // ignore
+  }
+}
+
+export interface GlobalOpeningSoundConfig {
+  preset: ChimePresetId;
+  dataUrl: string | null;
+  name: string | null;
+}
+
+export function loadGlobalOpeningSound(): GlobalOpeningSoundConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.GLOBAL_OPENING_SOUND);
+    if (!raw) {
+      return { preset: 'westminster', dataUrl: null, name: null };
+    }
+    const parsed = JSON.parse(raw) as Partial<GlobalOpeningSoundConfig>;
+    return {
+      preset: parsed.preset || 'westminster',
+      dataUrl: typeof parsed.dataUrl === 'string' && parsed.dataUrl ? parsed.dataUrl : null,
+      name: typeof parsed.name === 'string' && parsed.name ? parsed.name : null,
+    };
+  } catch {
+    return { preset: 'westminster', dataUrl: null, name: null };
+  }
+}
+
+export function saveGlobalOpeningSound(config: GlobalOpeningSoundConfig): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.GLOBAL_OPENING_SOUND, JSON.stringify(config));
   } catch {
     // ignore
   }

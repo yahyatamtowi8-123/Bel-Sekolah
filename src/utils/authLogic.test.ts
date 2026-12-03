@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateSchoolLoginEligibility,
+  findMatchingSchoolAccount,
   generateUsernameFromSchoolName,
   hashPassword,
   isMasterAdminEmail,
+  normalizeUsernameSlug,
+  sha256Hex,
   validateRegistrationInput,
   verifyPassword,
 } from './authLogic';
@@ -94,4 +97,50 @@ test('isMasterAdminEmail strictly recognizes registered master admin email', () 
   assert.equal(isMasterAdminEmail('  YAHYA.TAMTOWI@GMAIL.COM '), true);
   assert.equal(isMasterAdminEmail('other@gmail.com'), false);
   assert.equal(isMasterAdminEmail(null), false);
+});
+
+test('findMatchingSchoolAccount matches username with spaces, case, email, and unique school name', () => {
+  const accounts: SchoolAccount[] = [
+    {
+      id: 'sch-a',
+      username: 'smanegeri1nusantara',
+      schoolName: 'SMA Negeri 1 Nusantara',
+      npsn: '11112222',
+      email: 'operator@sman1nusantara.sch.id',
+      phone: '0811111111',
+      passwordHash: 'hashA',
+      status: 'approved',
+      role: 'school_admin',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    },
+    {
+      id: 'sch-b',
+      username: 'smkn2merdeka',
+      schoolName: 'SMK Negeri 2 Merdeka',
+      npsn: '33334444',
+      email: 'info@smkn2merdeka.sch.id',
+      phone: '0822222222',
+      passwordHash: 'hashB',
+      status: 'pending',
+      role: 'school_admin',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    },
+  ];
+
+  assert.equal(normalizeUsernameSlug('  SMA Negeri 1 Nusantara '), 'smanegeri1nusantara');
+  assert.equal(findMatchingSchoolAccount(accounts, 'smanegeri1nusantara')?.id, 'sch-a');
+  assert.equal(findMatchingSchoolAccount(accounts, ' SMA Negeri 1 Nusantara ')?.id, 'sch-a');
+  assert.equal(findMatchingSchoolAccount(accounts, 'OPERATOR@SMAN1NUSANTARA.SCH.ID ')?.id, 'sch-a');
+  assert.equal(findMatchingSchoolAccount(accounts, 'SMK Negeri 2 Merdeka')?.id, 'sch-b');
+  assert.equal(findMatchingSchoolAccount(accounts, 'tidakada'), undefined);
+});
+
+test('sha256Hex produces consistent deterministic 64-char hex digest', async () => {
+  const h1 = await sha256Hex('operator@sman1nusantara.sch.id');
+  const h2 = await sha256Hex('operator@sman1nusantara.sch.id');
+  assert.equal(h1.length, 64);
+  assert.equal(h1, h2);
+  assert.match(h1, /^[0-9a-f]{64}$/);
 });

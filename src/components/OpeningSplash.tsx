@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, Volume2 } from 'lucide-react';
-import type { AudioSettings, SchoolIdentity } from '../types/bell';
+import type { AudioSettings, ChimePresetId, SchoolIdentity } from '../types/bell';
 import { audioEngine } from '../utils/audioEngine';
 
 interface OpeningSplashProps {
   identity: SchoolIdentity;
   audioSettings: AudioSettings;
   masterLogoDataUrl?: string | null;
+  globalOpeningSound?: {
+    preset: ChimePresetId;
+    dataUrl: string | null;
+    name?: string | null;
+  };
   showAuthorCredit?: boolean;
   onFinish: (audioActivated: boolean) => void;
 }
@@ -15,6 +20,7 @@ export function OpeningSplash({
   identity,
   audioSettings,
   masterLogoDataUrl,
+  globalOpeningSound,
   showAuthorCredit = true,
   onFinish,
 }: OpeningSplashProps) {
@@ -25,6 +31,16 @@ export function OpeningSplash({
   const chimePlayedRef = useRef(false);
 
   const displayLogo = identity.logoDataUrl || masterLogoDataUrl || null;
+  const resolvedPreset: ChimePresetId =
+    globalOpeningSound?.preset === 'custom' && globalOpeningSound.dataUrl
+      ? 'custom'
+      : globalOpeningSound?.preset || audioSettings.openingChime;
+  const resolvedCustomUrl: string | null =
+    globalOpeningSound?.preset === 'custom' && globalOpeningSound.dataUrl
+      ? globalOpeningSound.dataUrl
+      : resolvedPreset === 'custom'
+      ? audioSettings.customOpeningAudioDataUrl
+      : null;
 
   const finishSplash = (audioActivated: boolean) => {
     if (finishedRef.current) return;
@@ -45,8 +61,8 @@ export function OpeningSplash({
           if (!audioSettings.bellSoundMuted) {
             setChimeStarted(true);
             void audioEngine.playChimePreview(
-              audioSettings.openingChime,
-              audioSettings.customOpeningAudioDataUrl,
+              resolvedPreset,
+              resolvedCustomUrl,
               audioSettings.bellVolume
             );
           }
@@ -104,8 +120,8 @@ export function OpeningSplash({
       if (!audioSettings.bellSoundMuted) {
         setChimeStarted(true);
         void audioEngine.playChimePreview(
-          audioSettings.openingChime,
-          audioSettings.customOpeningAudioDataUrl,
+          resolvedPreset,
+          resolvedCustomUrl,
           audioSettings.bellVolume
         );
       }
@@ -204,7 +220,7 @@ export function OpeningSplash({
         </div>
 
         {showAuthorCredit && (
-          <div className="pt-4 text-[11px] font-medium text-slate-500">
+          <div className="pt-4 text-[10.5px] sm:text-[11px] font-medium text-slate-500 whitespace-nowrap tracking-tight">
             Application Created By: Tamtowi Yahya
           </div>
         )}

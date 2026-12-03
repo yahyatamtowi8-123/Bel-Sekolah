@@ -50,10 +50,12 @@ import {
   saveSchoolWorkspaceToAppsScript,
   updateSchoolStatusInAppsScript,
 } from './utils/appsScriptSync';
-import { isMasterAdminEmail } from './utils/authLogic';
+import { isMasterAdminEmail, normalizeUsernameSlug } from './utils/authLogic';
 import {
+  consumeGoogleRedirectResult,
   deleteSchoolAccountFromFirestore,
   fetchGlobalSettingsFromFirestore,
+  fetchSchoolAuthLookupFromFirestore,
   loadInitialCloudWorkspace,
   loadSchoolAccountsFromFirestore,
   loadSchoolActivitiesFromFirestore,
@@ -90,6 +92,7 @@ import {
   loadCustomPresets,
   loadGlobalAuthorCredit,
   loadGlobalMasterLogo,
+  loadGlobalOpeningSound,
   loadMasterEnabled,
   loadPendingAppsScriptPayload,
   loadProfileSchedules,
@@ -105,12 +108,14 @@ import {
   saveCustomPresets,
   saveGlobalAuthorCredit,
   saveGlobalMasterLogo,
+  saveGlobalOpeningSound,
   saveMasterEnabled,
   saveProfileSchedules,
   saveSchoolAccounts,
   saveSchoolActivities,
   saveSchoolIdentity,
   saveSyncConfig,
+  type GlobalOpeningSoundConfig,
 } from './utils/storage';
 import { AppearancePanel } from './components/AppearancePanel';
 import {
@@ -172,23 +177,43 @@ function mergeSchoolAccounts(
   local: SchoolAccount[],
   remote: SchoolAccount[]
 ): SchoolAccount[] {
-  const byId = new Map<string, SchoolAccount>();
+  const byKey = new Map<string, SchoolAccount>();
+
+  const findExistingKey = (item: SchoolAccount): string | null => {
+    if (byKey.has(item.id)) return item.id;
+    const itemSlug = normalizeUsernameSlug(item.username);
+    for (const [k, existing] of byKey.entries()) {
+      if (itemSlug && normalizeUsernameSlug(existing.username) === itemSlug) {
+        return k;
+      }
+    }
+    return null;
+  };
+
   for (const item of local) {
-    byId.set(item.id, item);
+    byKey.set(item.id, item);
   }
   for (const rem of remote) {
-    const existing = byId.get(rem.id);
-    if (!existing) {
-      byId.set(rem.id, rem);
+    const existingKey = findExistingKey(rem);
+    if (!existingKey) {
+      byKey.set(rem.id, rem);
     } else {
+      const existing = byKey.get(existingKey)!;
       const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
       const remoteTime = Date.parse(rem.updatedAt || rem.createdAt || '') || 0;
-      if (remoteTime >= existingTime) {
-        byId.set(rem.id, rem);
+      if (remoteTime >= existingTime || (existing.status === 'pending' && rem.status !== 'pending')) {
+        byKey.set(existingKey, {
+          ...existing,
+          ...rem,
+          id: existing.id || rem.id,
+          npsn: rem.npsn && rem.npsn !== '00000000' ? rem.npsn : existing.npsn,
+          email: rem.email || existing.email,
+          phone: rem.phone || existing.phone,
+        });
       }
     }
   }
-  return Array.from(byId.values()).sort((a, b) =>
+  return Array.from(byKey.values()).sort((a, b) =>
     (b.createdAt || '').localeCompare(a.createdAt || '')
   );
 }
@@ -243,6 +268,12 @@ export default function App() {
   );
   const [masterLogoDataUrl, setMasterLogoDataUrl] = useState<string | null>(
     () => loadGlobalMasterLogo()
+  );
+  const [openingSound, setOpeningSound] = useState<GlobalOpeningSoundConfig>(() =>
+    loadGlobalOpeningSound()
+  );
+  const [redirectLoginError, setRedirectLoginError] = useState<string | null>(
+    null
   );
 
   const [now, setNow] = useState<Date>(() => new Date());
@@ -490,11 +521,18 @@ export default function App() {
     saveGlobalMasterLogo(masterLogoDataUrl);
   }, [masterLogoDataUrl]);
 
+  useEffect(() => {
+    saveGlobalOpeningSound(openingSound);
+  }, [openingSound]);
+
   // Global app settings subscription & cross-device Netlify bootstrap (Firestore)
   useEffect(() => {
     const applyGlobalRemote = (remote: {
       showAuthorCredit?: boolean;
       masterLogoDataUrl?: string | null;
+      openingSoundPreset?: ChimePresetId;
+      openingSoundDataUrl?: string | null;
+      openingSoundName?: string | null;
       appsScriptUrl?: string;
       spreadsheetUrl?: string;
     }) => {
@@ -509,6 +547,27 @@ export default function App() {
       if (remote.masterLogoDataUrl !== undefined) {
         setMasterLogoDataUrl(remote.masterLogoDataUrl ?? null);
         saveGlobalMasterLogo(remote.masterLogoDataUrl ?? null);
+      }
+      if (
+        remote.openingSoundPreset !== undefined ||
+        remote.openingSoundDataUrl !== undefined ||
+        remote.openingSoundName !== undefined
+      ) {
+        setOpeningSound((prev) => {
+          const next: GlobalOpeningSoundConfig = {
+            preset: remote.openingSoundPreset ?? prev.preset,
+            dataUrl:
+              remote.openingSoundDataUrl !== undefined
+                ? remote.openingSoundDataUrl
+                : prev.dataUrl,
+            name:
+              remote.openingSoundName !== undefined
+                ? remote.openingSoundName
+                : prev.name,
+          };
+          saveGlobalOpeningSound(next);
+          return next;
+        });
       }
       if (remote.appsScriptUrl || remote.spreadsheetUrl) {
         setSyncConfig((prev) => ({
@@ -558,6 +617,23 @@ export default function App() {
           if (schoolsRes.masterLogoDataUrl) {
             setMasterLogoDataUrl(schoolsRes.masterLogoDataUrl);
             saveGlobalMasterLogo(schoolsRes.masterLogoDataUrl);
+          }
+          if (schoolsRes.openingSoundPreset || schoolsRes.openingSoundDataUrl) {
+            setOpeningSound((prev) => {
+              const next: GlobalOpeningSoundConfig = {
+                preset: schoolsRes.openingSoundPreset ?? prev.preset,
+                dataUrl:
+                  schoolsRes.openingSoundDataUrl !== undefined
+                    ? schoolsRes.openingSoundDataUrl
+                    : prev.dataUrl,
+                name:
+                  schoolsRes.openingSoundName !== undefined
+                    ? schoolsRes.openingSoundName
+                    : prev.name,
+              };
+              saveGlobalOpeningSound(next);
+              return next;
+            });
           }
         }
 
@@ -677,6 +753,9 @@ export default function App() {
           {
             showAuthorCredit,
             masterLogoDataUrl,
+            openingSoundPreset: openingSound.preset,
+            openingSoundDataUrl: openingSound.dataUrl,
+            openingSoundName: openingSound.name,
             appsScriptUrl: syncConfig.appsScriptUrl,
             spreadsheetUrl: syncConfig.spreadsheetUrl,
           },
@@ -884,6 +963,9 @@ export default function App() {
         broadcastLog,
         showAuthorCredit,
         masterLogoDataUrl,
+        openingSoundPreset: openingSound.preset,
+        openingSoundDataUrl: openingSound.dataUrl,
+        openingSoundName: openingSound.name,
         schoolAccounts,
         schoolActivities,
       });
@@ -926,6 +1008,7 @@ export default function App() {
     broadcastLog,
     showAuthorCredit,
     masterLogoDataUrl,
+    openingSound,
     schoolAccounts,
     schoolActivities,
     isOnline,
@@ -1013,7 +1096,8 @@ export default function App() {
       firestoreError: null,
     }));
     try {
-      await signInWithGoogleOnce();
+      const { redirected } = await signInWithGoogleOnce();
+      if (redirected) return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const isUnauthorizedDomain = msg.includes('unauthorized-domain');
@@ -1078,6 +1162,23 @@ export default function App() {
         setMasterLogoDataUrl(res.data.masterLogoDataUrl ?? null);
         saveGlobalMasterLogo(res.data.masterLogoDataUrl ?? null);
       }
+      if (res.data.openingSoundPreset || res.data.openingSoundDataUrl) {
+        setOpeningSound((prev) => {
+          const next: GlobalOpeningSoundConfig = {
+            preset: res.data?.openingSoundPreset ?? prev.preset,
+            dataUrl:
+              res.data?.openingSoundDataUrl !== undefined
+                ? res.data.openingSoundDataUrl
+                : prev.dataUrl,
+            name:
+              res.data?.openingSoundName !== undefined
+                ? res.data.openingSoundName
+                : prev.name,
+          };
+          saveGlobalOpeningSound(next);
+          return next;
+        });
+      }
       if (Array.isArray(res.data.schoolAccounts)) {
         setSchoolAccounts((prev) =>
           mergeSchoolAccounts(prev, res.data?.schoolAccounts ?? [])
@@ -1132,40 +1233,94 @@ export default function App() {
   );
 
   // Auth & School Registry Handlers
+  const resolveActiveAppsScriptUrl = useCallback(async (): Promise<string> => {
+    if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+      return syncConfig.appsScriptUrl;
+    }
+    if (!isOnline) return '';
+    try {
+      const globalRemote = await fetchGlobalSettingsFromFirestore();
+      const fetchedUrl = globalRemote?.appsScriptUrl?.trim() ?? '';
+      if (isValidAppsScriptUrl(fetchedUrl)) {
+        setSyncConfig((prev) => ({
+          ...prev,
+          appsScriptUrl: prev.appsScriptUrl || fetchedUrl,
+          spreadsheetUrl:
+            prev.spreadsheetUrl || globalRemote?.spreadsheetUrl || '',
+        }));
+        return fetchedUrl;
+      }
+    } catch {
+      // Ignore network fallback failure
+    }
+    return '';
+  }, [isOnline, syncConfig.appsScriptUrl]);
+
   const handleRegisterSchool = useCallback(
     async (newAccount: SchoolAccount) => {
       setSchoolAccounts((prev) => [newAccount, ...prev]);
-      if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
-        void registerSchoolToAppsScript(syncConfig.appsScriptUrl, newAccount);
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isValidAppsScriptUrl(resolvedUrl)) {
+        void registerSchoolToAppsScript(resolvedUrl, newAccount);
       }
       if (firebaseUid && isMasterAdmin) {
         void pushSchoolAccountToFirestore(newAccount).catch(() => {});
       }
     },
-    [syncConfig.appsScriptUrl, firebaseUid, isMasterAdmin]
+    [resolveActiveAppsScriptUrl, firebaseUid, isMasterAdmin]
   );
 
-  const handleSyncAccountsLookup = useCallback(async (): Promise<
-    SchoolAccount[]
-  > => {
-    let merged = loadSchoolAccounts();
-    if (isOnline && isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
-      const res = await fetchSchoolsFromAppsScript(syncConfig.appsScriptUrl);
-      if (res.ok) {
-        merged = mergeSchoolAccounts(merged, res.accounts);
-        if (typeof res.showAuthorCredit === 'boolean') {
-          setShowAuthorCredit(res.showAuthorCredit);
-          saveGlobalAuthorCredit(res.showAuthorCredit);
-        }
-        if (res.masterLogoDataUrl) {
-          setMasterLogoDataUrl(res.masterLogoDataUrl);
-          saveGlobalMasterLogo(res.masterLogoDataUrl);
+  const handleSyncAccountsLookup = useCallback(
+    async (identifier?: string): Promise<SchoolAccount[]> => {
+      let merged = loadSchoolAccounts();
+
+      if (isOnline && identifier?.trim()) {
+        const fsLookup = await fetchSchoolAuthLookupFromFirestore(
+          identifier
+        ).catch(() => null);
+        if (fsLookup) {
+          merged = mergeSchoolAccounts(merged, [fsLookup]);
         }
       }
-    }
-    setSchoolAccounts(merged);
-    return merged;
-  }, [isOnline, syncConfig.appsScriptUrl]);
+
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        const res = await fetchSchoolsFromAppsScript(resolvedUrl);
+        if (res.ok) {
+          merged = mergeSchoolAccounts(merged, res.accounts);
+          if (typeof res.showAuthorCredit === 'boolean') {
+            setShowAuthorCredit(res.showAuthorCredit);
+            saveGlobalAuthorCredit(res.showAuthorCredit);
+          }
+          if (res.masterLogoDataUrl) {
+            setMasterLogoDataUrl(res.masterLogoDataUrl);
+            saveGlobalMasterLogo(res.masterLogoDataUrl);
+          }
+          if (res.openingSoundPreset || res.openingSoundDataUrl) {
+            setOpeningSound((prev) => {
+              const next: GlobalOpeningSoundConfig = {
+                preset: res.openingSoundPreset ?? prev.preset,
+                dataUrl:
+                  res.openingSoundDataUrl !== undefined
+                    ? res.openingSoundDataUrl
+                    : prev.dataUrl,
+                name:
+                  res.openingSoundName !== undefined
+                    ? res.openingSoundName
+                    : prev.name,
+              };
+              saveGlobalOpeningSound(next);
+              return next;
+            });
+          }
+        }
+      }
+
+      setSchoolAccounts(merged);
+      return merged;
+    },
+    [isOnline, resolveActiveAppsScriptUrl]
+  );
 
   const handleRefreshRegistry = useCallback(async () => {
     setRegistrySyncing(true);
@@ -1180,10 +1335,11 @@ export default function App() {
         merged = mergeSchoolAccounts(merged, fsAccounts);
         mergedActs = mergeSchoolActivities(mergedActs, fsActs);
       }
-      if (isOnline && isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
         const [sheetRes, actRes] = await Promise.all([
-          fetchSchoolsFromAppsScript(syncConfig.appsScriptUrl),
-          fetchActivitiesFromAppsScript(syncConfig.appsScriptUrl),
+          fetchSchoolsFromAppsScript(resolvedUrl),
+          fetchActivitiesFromAppsScript(resolvedUrl),
         ]);
         if (sheetRes.ok) {
           merged = mergeSchoolAccounts(merged, sheetRes.accounts);
@@ -1200,22 +1356,30 @@ export default function App() {
     } finally {
       setRegistrySyncing(false);
     }
-  }, [firebaseUid, isMasterAdmin, isOnline, syncConfig.appsScriptUrl]);
+  }, [firebaseUid, isMasterAdmin, isOnline, resolveActiveAppsScriptUrl]);
 
   const handleUpdateSchoolStatus = useCallback(
     (schoolId: string, nextStatus: SchoolApprovalStatus) => {
       const nowIso = new Date().toISOString();
-      let updatedAccount: SchoolAccount | null = null;
+      const target = schoolAccounts.find((acc) => acc.id === schoolId);
+      const updatedAccount: SchoolAccount | null = target
+        ? {
+            ...target,
+            status: nextStatus,
+            updatedAt: nowIso,
+            approvedAt: nextStatus === 'approved' ? nowIso : target.approvedAt,
+          }
+        : null;
+
       setSchoolAccounts((prev) =>
         prev.map((acc) => {
           if (acc.id !== schoolId) return acc;
-          updatedAccount = {
+          return {
             ...acc,
             status: nextStatus,
             updatedAt: nowIso,
             approvedAt: nextStatus === 'approved' ? nowIso : acc.approvedAt,
           };
-          return updatedAccount;
         })
       );
 
@@ -1230,17 +1394,18 @@ export default function App() {
         );
       }
     },
-    [firebaseUid, isMasterAdmin, syncConfig.appsScriptUrl]
+    [schoolAccounts, firebaseUid, isMasterAdmin, syncConfig.appsScriptUrl]
   );
 
   const handleDeleteSchoolAccount = useCallback(
     (schoolId: string) => {
+      const target = schoolAccounts.find((acc) => acc.id === schoolId);
       setSchoolAccounts((prev) => prev.filter((acc) => acc.id !== schoolId));
       if (firebaseUid && isMasterAdmin) {
-        void deleteSchoolAccountFromFirestore(schoolId).catch(() => {});
+        void deleteSchoolAccountFromFirestore(schoolId, target).catch(() => {});
       }
     },
-    [firebaseUid, isMasterAdmin]
+    [schoolAccounts, firebaseUid, isMasterAdmin]
   );
 
   const handleLoginSuccess = useCallback(
@@ -1249,6 +1414,7 @@ export default function App() {
       const fallbackName =
         session.role === 'school_admin' ? session.schoolName : undefined;
       const scopedAudio = loadAudioSettings(nextScope);
+      setRedirectLoginError(null);
 
       setAuthTransition({ mode: 'login', schoolName: session.schoolName });
       hydrateWorkspaceForScope(nextScope, fallbackName);
@@ -1274,9 +1440,17 @@ export default function App() {
         if (ok) {
           setAudioUnlocked(true);
           if (!scopedAudio.bellSoundMuted) {
+            const chimePreset =
+              openingSound.preset === 'custom' && openingSound.dataUrl
+                ? 'custom'
+                : scopedAudio.openingChime;
+            const chimeUrl =
+              openingSound.preset === 'custom' && openingSound.dataUrl
+                ? openingSound.dataUrl
+                : scopedAudio.customOpeningAudioDataUrl;
             void audioEngine.playChimePreview(
-              scopedAudio.openingChime,
-              scopedAudio.customOpeningAudioDataUrl,
+              chimePreset,
+              chimeUrl,
               scopedAudio.bellVolume
             );
           }
@@ -1287,8 +1461,54 @@ export default function App() {
         setAuthTransition(null);
       }, 1050);
     },
-    [hydrateWorkspaceForScope, recordSchoolActivity]
+    [hydrateWorkspaceForScope, openingSound.dataUrl, openingSound.preset, recordSchoolActivity]
   );
+
+  // Consume Google OAuth redirect login result on mobile/tablet browsers
+  useEffect(() => {
+    let active = true;
+    void consumeGoogleRedirectResult()
+      .then(async (user) => {
+        if (!active || !user) return;
+        if (!isMasterAdminEmail(user.email)) {
+          await signOutFirebase().catch(() => {});
+          if (active) {
+            setRedirectLoginError(
+              'Akun Google ini tidak terdaftar untuk akses pengelola sistem aplikasi.'
+            );
+          }
+          return;
+        }
+        handleLoginSuccess({
+          role: 'master_admin',
+          userId: user.uid,
+          username: user.email ?? 'admin',
+          email: user.email ?? '',
+          schoolName: 'Pusat Kontrol Sistem Bel',
+          loggedInAt: new Date().toISOString(),
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : '';
+        if (msg.includes('unauthorized-domain')) {
+          setRedirectLoginError(
+            `Domain "${host}" belum diotorisasi di Firebase Console → Authentication → Authorized Domains.`
+          );
+        } else if (msg) {
+          setRedirectLoginError(
+            'Gagal menyelesaikan login Google di perangkat ini. Silakan coba kembali.'
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+    // Only consume once on initial boot after redirect back
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleLogout = useCallback(() => {
     setAuthTransition({ mode: 'logout' });
@@ -1330,6 +1550,9 @@ export default function App() {
           {
             showAuthorCredit: visible,
             masterLogoDataUrl,
+            openingSoundPreset: openingSound.preset,
+            openingSoundDataUrl: openingSound.dataUrl,
+            openingSoundName: openingSound.name,
             appsScriptUrl: syncConfig.appsScriptUrl,
             spreadsheetUrl: syncConfig.spreadsheetUrl,
           },
@@ -1341,6 +1564,9 @@ export default function App() {
       isMasterAdmin,
       firebaseUid,
       masterLogoDataUrl,
+      openingSound.dataUrl,
+      openingSound.name,
+      openingSound.preset,
       syncConfig.appsScriptUrl,
       syncConfig.spreadsheetUrl,
     ]
@@ -1354,6 +1580,9 @@ export default function App() {
           {
             showAuthorCredit,
             masterLogoDataUrl,
+            openingSoundPreset: openingSound.preset,
+            openingSoundDataUrl: openingSound.dataUrl,
+            openingSoundName: openingSound.name,
             appsScriptUrl: next.appsScriptUrl,
             spreadsheetUrl: next.spreadsheetUrl,
           },
@@ -1361,7 +1590,45 @@ export default function App() {
         ).catch(() => {});
       }
     },
-    [isMasterAdmin, firebaseUid, showAuthorCredit, masterLogoDataUrl]
+    [
+      isMasterAdmin,
+      firebaseUid,
+      showAuthorCredit,
+      masterLogoDataUrl,
+      openingSound.dataUrl,
+      openingSound.name,
+      openingSound.preset,
+    ]
+  );
+
+  const handleUpdateOpeningSound = useCallback(
+    (next: GlobalOpeningSoundConfig) => {
+      if (!isMasterAdmin) return;
+      setOpeningSound(next);
+      saveGlobalOpeningSound(next);
+      if (firebaseUid) {
+        void pushGlobalSettingsToFirestore(
+          {
+            showAuthorCredit,
+            masterLogoDataUrl,
+            openingSoundPreset: next.preset,
+            openingSoundDataUrl: next.dataUrl,
+            openingSoundName: next.name,
+            appsScriptUrl: syncConfig.appsScriptUrl,
+            spreadsheetUrl: syncConfig.spreadsheetUrl,
+          },
+          'master_admin'
+        ).catch(() => {});
+      }
+    },
+    [
+      isMasterAdmin,
+      firebaseUid,
+      showAuthorCredit,
+      masterLogoDataUrl,
+      syncConfig.appsScriptUrl,
+      syncConfig.spreadsheetUrl,
+    ]
   );
 
   const handleUpdateIdentity = useCallback(
@@ -1376,6 +1643,9 @@ export default function App() {
             {
               showAuthorCredit,
               masterLogoDataUrl: nextLogo,
+              openingSoundPreset: openingSound.preset,
+              openingSoundDataUrl: openingSound.dataUrl,
+              openingSoundName: openingSound.name,
               appsScriptUrl: syncConfig.appsScriptUrl,
               spreadsheetUrl: syncConfig.spreadsheetUrl,
             },
@@ -1393,6 +1663,9 @@ export default function App() {
       isMasterAdmin,
       firebaseUid,
       showAuthorCredit,
+      openingSound.dataUrl,
+      openingSound.name,
+      openingSound.preset,
       syncConfig.appsScriptUrl,
       syncConfig.spreadsheetUrl,
       recordSchoolActivity,
@@ -1812,6 +2085,7 @@ export default function App() {
             identity={schoolIdentity}
             audioSettings={audioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
+            globalOpeningSound={openingSound}
             showAuthorCredit={showAuthorCredit}
             onFinish={(activated) => {
               if (activated) setAudioUnlocked(true);
@@ -1832,6 +2106,7 @@ export default function App() {
           appearance={appearance}
           showAuthorCredit={showAuthorCredit}
           masterLogoDataUrl={masterLogoDataUrl}
+          externalRedirectError={redirectLoginError}
           onRegisterSchool={handleRegisterSchool}
           onSyncAccountsLookup={handleSyncAccountsLookup}
           onLoginSuccess={handleLoginSuccess}
@@ -1874,6 +2149,7 @@ export default function App() {
             identity={schoolIdentity}
             audioSettings={audioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
+            globalOpeningSound={openingSound}
             showAuthorCredit={showAuthorCredit}
             onFinish={(activated) => {
               if (activated) setAudioUnlocked(true);
@@ -1956,7 +2232,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row relative">
+    <div className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row relative">
       <BackgroundAccentLayer
         accent={appearance.bgAccent}
         isDark={themeMeta.isDark}
@@ -1967,6 +2243,7 @@ export default function App() {
           identity={schoolIdentity}
           audioSettings={audioSettings}
           masterLogoDataUrl={masterLogoDataUrl}
+          globalOpeningSound={openingSound}
           showAuthorCredit={showAuthorCredit}
           onFinish={(activated) => {
             if (activated) setAudioUnlocked(true);
@@ -2012,7 +2289,7 @@ export default function App() {
       />
 
       {/* Right Column: Fixed Header/Sub-Menu + Independently Scrollable Page Viewport */}
-      <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden relative z-10">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative z-10">
         {/* Top Bar Contract */}
         <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
           <div className="min-w-0">
@@ -2123,7 +2400,7 @@ export default function App() {
         {/* Independently Scrollable Menu Content Viewport */}
         <main
           data-testid="main-scroll-container"
-          className="flex-1 overflow-y-auto p-4 sm:p-6"
+          className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-6"
         >
           <div className="max-w-7xl w-full mx-auto space-y-5">
             {audioError && (
@@ -2269,6 +2546,8 @@ export default function App() {
                 syncStatus={syncStatus}
                 isOnline={isOnline}
                 onUpdateIdentity={handleUpdateIdentity}
+                openingSound={openingSound}
+                onUpdateOpeningSound={handleUpdateOpeningSound}
                 onImportBackup={handleImportBackup}
                 onResetDefaults={handleResetDefaults}
                 onUpdateSyncConfig={handleUpdateSyncConfig}
@@ -2279,6 +2558,16 @@ export default function App() {
             )}
           </div>
         </main>
+
+        {/* Fixed 1-Line Mobile & Tablet Footer Author Credit */}
+        {showAuthorCredit && (
+          <footer
+            data-testid="mobile-author-credit"
+            className="lg:hidden shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3 py-1.5 text-center text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap tracking-tight overflow-hidden text-ellipsis"
+          >
+            Application Created By: Tamtowi Yahya
+          </footer>
+        )}
       </div>
 
       {/* Modals */}

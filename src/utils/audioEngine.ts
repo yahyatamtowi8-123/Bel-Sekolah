@@ -27,6 +27,8 @@ class SchoolAudioEngine {
   private activeTimeouts = new Set<number>();
   private activeCancelHandlers = new Set<() => void>();
   private activeAudioElement: HTMLAudioElement | null = null;
+  private activeBufferSource: AudioBufferSourceNode | null = null;
+  private decodedBufferCache = new Map<string, AudioBuffer>();
   private activeOscillators: OscillatorNode[] = [];
   private activeGains: GainNode[] = [];
   private keepaliveOsc: OscillatorNode | null = null;
@@ -272,6 +274,16 @@ class SchoolAudioEngine {
       this.activeAudioElement = null;
     }
 
+    if (this.activeBufferSource) {
+      try {
+        this.activeBufferSource.stop();
+        this.activeBufferSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeBufferSource = null;
+    }
+
     for (const osc of this.activeOscillators) {
       try {
         osc.stop();
@@ -469,11 +481,114 @@ class SchoolAudioEngine {
     );
   }
 
-  private playCustomAudio(
+  private async decodeDataUrlBuffer(
+    ctx: AudioContext,
+    dataUrl: string
+  ): Promise<AudioBuffer | null> {
+    const cacheKey = `${dataUrl.length}:${dataUrl.slice(0, 72)}:${dataUrl.slice(-24)}`;
+    const cached = this.decodedBufferCache.get(cacheKey);
+    if (cached) return cached;
+
+    try {
+      let arrayBuffer: ArrayBuffer;
+      const base64Marker = ';base64,';
+      const markerIdx = dataUrl.indexOf(base64Marker);
+      if (markerIdx !== -1) {
+        const b64 = dataUrl.slice(markerIdx + base64Marker.length);
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        arrayBuffer = bytes.buffer;
+      } else {
+        const resp = await fetch(dataUrl);
+        arrayBuffer = await resp.arrayBuffer();
+      }
+
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      if (this.decodedBufferCache.size > 8) {
+        const firstKey = this.decodedBufferCache.keys().next().value;
+        if (firstKey) this.decodedBufferCache.delete(firstKey);
+      }
+      this.decodedBufferCache.set(cacheKey, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private async playCustomAudio(
     dataUrl: string,
     volume: number,
     runId: number
   ): Promise<boolean> {
+    if (this.activePlaybackId !== runId) return false;
+
+    const ctx = this.ensureAudioContext();
+    if (ctx) {
+      if (ctx.state !== 'running') {
+        await ctx.resume().catch(() => {});
+      }
+      const buffer = await this.decodeDataUrlBuffer(ctx, dataUrl);
+      if (buffer && this.activePlaybackId === runId) {
+        const playedViaWebAudio = await new Promise<boolean>((resolve) => {
+          try {
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(
+              Math.max(0.01, Math.min(1, volume)),
+              ctx.currentTime
+            );
+            source.connect(gain);
+            gain.connect(this.getOutputNode(ctx));
+
+            this.activeBufferSource = source;
+            this.activeGains.push(gain);
+
+            let settled = false;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              this.activeCancelHandlers.delete(cancelHandler);
+              window.clearTimeout(guardTimer);
+              this.activeTimeouts.delete(guardTimer);
+              if (this.activeBufferSource === source) {
+                this.activeBufferSource = null;
+              }
+              try {
+                source.disconnect();
+                gain.disconnect();
+              } catch {
+                // ignore
+              }
+              resolve(ok);
+            };
+            const cancelHandler = () => finish(false);
+            this.activeCancelHandlers.add(cancelHandler);
+
+            const maxWaitMs = Math.min(
+              22000,
+              Math.max(1500, Math.ceil(buffer.duration * 1000) + 600)
+            );
+            const guardTimer = window.setTimeout(() => {
+              finish(true);
+            }, maxWaitMs);
+            this.activeTimeouts.add(guardTimer);
+
+            source.onended = () => finish(true);
+            source.start(0);
+          } catch {
+            resolve(false);
+          }
+        });
+
+        if (playedViaWebAudio) return true;
+        if (this.activePlaybackId !== runId) return false;
+      }
+    }
+
     return new Promise((resolve) => {
       if (this.activePlaybackId !== runId) {
         resolve(false);
@@ -503,7 +618,7 @@ class SchoolAudioEngine {
       const guardTimer = window.setTimeout(() => {
         this.activeTimeouts.delete(guardTimer);
         finish(true);
-      }, 15000);
+      }, 18000);
       this.activeTimeouts.add(guardTimer);
 
       audio.onended = () => {
@@ -867,13 +982,30 @@ class SchoolAudioEngine {
       utterance.onend = () => done();
       utterance.onerror = () => done();
 
-      try {
-        if (synth.paused) {
-          synth.resume();
+      const triggerSpeak = () => {
+        if (settled || this.activePlaybackId !== runId) {
+          done();
+          return;
         }
-        synth.speak(utterance);
-      } catch {
-        done();
+        try {
+          if (synth.paused) {
+            synth.resume();
+          }
+          synth.speak(utterance);
+        } catch {
+          done();
+        }
+      };
+
+      // Small yield when Android/iOS speechSynthesis is still finishing cancel()
+      if (synth.speaking || synth.pending) {
+        const speakDelayId = window.setTimeout(() => {
+          this.activeTimeouts.delete(speakDelayId);
+          triggerSpeak();
+        }, 65);
+        this.activeTimeouts.add(speakDelayId);
+      } else {
+        triggerSpeak();
       }
     });
   }

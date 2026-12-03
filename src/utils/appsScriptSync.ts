@@ -32,6 +32,9 @@ export interface AppsScriptSyncPayload {
   broadcastLog: BroadcastLogEntry[];
   showAuthorCredit?: boolean;
   masterLogoDataUrl?: string | null;
+  openingSoundPreset?: import('../types/bell').ChimePresetId;
+  openingSoundDataUrl?: string | null;
+  openingSoundName?: string | null;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
 }
@@ -83,6 +86,9 @@ export function buildAppsScriptPayload(input: {
   broadcastLog: BroadcastLogEntry[];
   showAuthorCredit?: boolean;
   masterLogoDataUrl?: string | null;
+  openingSoundPreset?: import('../types/bell').ChimePresetId;
+  openingSoundDataUrl?: string | null;
+  openingSoundName?: string | null;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
 }): AppsScriptSyncPayload {
@@ -96,6 +102,13 @@ export function buildAppsScriptPayload(input: {
     input.masterLogoDataUrl && input.masterLogoDataUrl.length <= 180000
       ? input.masterLogoDataUrl
       : input.masterLogoDataUrl === null
+      ? null
+      : undefined;
+
+  const safeOpeningSound =
+    input.openingSoundDataUrl && input.openingSoundDataUrl.length <= 650000
+      ? input.openingSoundDataUrl
+      : input.openingSoundDataUrl === null
       ? null
       : undefined;
 
@@ -116,6 +129,15 @@ export function buildAppsScriptPayload(input: {
       ? { showAuthorCredit: input.showAuthorCredit }
       : {}),
     ...(safeLogo !== undefined ? { masterLogoDataUrl: safeLogo } : {}),
+    ...(input.openingSoundPreset
+      ? { openingSoundPreset: input.openingSoundPreset }
+      : {}),
+    ...(safeOpeningSound !== undefined
+      ? { openingSoundDataUrl: safeOpeningSound }
+      : {}),
+    ...(input.openingSoundName !== undefined
+      ? { openingSoundName: input.openingSoundName }
+      : {}),
     ...(Array.isArray(input.schoolAccounts)
       ? { schoolAccounts: input.schoolAccounts }
       : {}),
@@ -315,6 +337,9 @@ export async function fetchSchoolsFromAppsScript(
   accounts: SchoolAccount[];
   showAuthorCredit?: boolean;
   masterLogoDataUrl?: string | null;
+  openingSoundPreset?: import('../types/bell').ChimePresetId;
+  openingSoundDataUrl?: string | null;
+  openingSoundName?: string | null;
 }> {
   const trimmed = url.trim();
   if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -329,6 +354,9 @@ export async function fetchSchoolsFromAppsScript(
       accounts?: SchoolAccount[];
       showAuthorCredit?: boolean;
       masterLogoDataUrl?: string | null;
+      openingSoundPreset?: import('../types/bell').ChimePresetId;
+      openingSoundDataUrl?: string | null;
+      openingSoundName?: string | null;
     };
     if (!json || json.ok === false) return { ok: false, accounts: [] };
     return {
@@ -340,6 +368,22 @@ export async function fetchSchoolsFromAppsScript(
         typeof json.masterLogoDataUrl === 'string'
           ? json.masterLogoDataUrl
           : json.masterLogoDataUrl === null
+          ? null
+          : undefined,
+      openingSoundPreset:
+        typeof json.openingSoundPreset === 'string'
+          ? json.openingSoundPreset
+          : undefined,
+      openingSoundDataUrl:
+        typeof json.openingSoundDataUrl === 'string'
+          ? json.openingSoundDataUrl
+          : json.openingSoundDataUrl === null
+          ? null
+          : undefined,
+      openingSoundName:
+        typeof json.openingSoundName === 'string'
+          ? json.openingSoundName
+          : json.openingSoundName === null
           ? null
           : undefined,
     };
@@ -500,14 +544,14 @@ function readAccountsFromSheet(ss) {
   var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 10).getValues();
   return rows.filter(function(r) { return r[0]; }).map(function(r) {
     return {
-      id: String(r[0]),
-      username: String(r[1]),
-      schoolName: String(r[2]),
-      npsn: String(r[3]),
-      email: String(r[4]),
-      phone: String(r[5]),
-      status: String(r[6]) || 'pending',
-      passwordHash: String(r[7]),
+      id: String(r[0]).trim(),
+      username: String(r[1]).trim().toLowerCase(),
+      schoolName: String(r[2]).trim(),
+      npsn: String(r[3]).trim(),
+      email: String(r[4]).trim().toLowerCase(),
+      phone: String(r[5]).trim(),
+      status: String(r[6]).trim() || 'pending',
+      passwordHash: String(r[7]).trim(),
       role: 'school_admin',
       createdAt: String(r[8]) || new Date().toISOString(),
       updatedAt: String(r[9]) || new Date().toISOString()
@@ -577,6 +621,9 @@ function doGet(e) {
       var shDb = ss.getSheetByName('DB_JSON');
       var showCredit = true;
       var masterLogoDataUrl = null;
+      var openingSoundPreset = 'westminster';
+      var openingSoundDataUrl = null;
+      var openingSoundName = null;
       if (shDb && shDb.getLastRow() >= 2) {
         var rawState = shDb.getRange(2, 2).getValue();
         if (rawState) {
@@ -587,13 +634,25 @@ function doGet(e) {
           if (typeof parsedState.masterLogoDataUrl === 'string') {
             masterLogoDataUrl = parsedState.masterLogoDataUrl;
           }
+          if (typeof parsedState.openingSoundPreset === 'string') {
+            openingSoundPreset = parsedState.openingSoundPreset;
+          }
+          if (typeof parsedState.openingSoundDataUrl === 'string') {
+            openingSoundDataUrl = parsedState.openingSoundDataUrl;
+          }
+          if (typeof parsedState.openingSoundName === 'string') {
+            openingSoundName = parsedState.openingSoundName;
+          }
         }
       }
       return jsonResponse({
         ok: true,
         accounts: accounts,
         showAuthorCredit: showCredit,
-        masterLogoDataUrl: masterLogoDataUrl
+        masterLogoDataUrl: masterLogoDataUrl,
+        openingSoundPreset: openingSoundPreset,
+        openingSoundDataUrl: openingSoundDataUrl,
+        openingSoundName: openingSoundName
       });
     }
 

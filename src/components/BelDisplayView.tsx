@@ -191,7 +191,7 @@ export function BelDisplayView({
   return (
     <div
       data-testid="bel-display-view"
-      className="min-h-screen w-full bg-[#060A14] text-slate-100 flex flex-col justify-between relative overflow-x-hidden"
+      className="min-h-dvh w-full bg-[#060A14] text-slate-100 flex flex-col justify-between relative overflow-x-hidden"
       style={{
         backgroundImage:
           'radial-gradient(ellipse 80% 50% at 50% -10%, rgba(37, 99, 235, 0.22), transparent 65%), radial-gradient(circle at 85% 90%, rgba(16, 185, 129, 0.10), transparent 50%)',

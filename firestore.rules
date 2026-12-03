@@ -273,11 +273,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSchoolAuthLookup(data, lookupKey) {
+      return data.keys().hasAll([
+          'id',
+          'schoolId',
+          'username',
+          'schoolName',
+          'passwordHash',
+          'status',
+          'role',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'schoolId',
+          'username',
+          'schoolName',
+          'passwordHash',
+          'status',
+          'role',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id == lookupKey &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-z0-9_]+$') &&
+        data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 140 &&
+        data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.role == 'school_admin' &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAppGlobalSettings(data) {
       return data.keys().hasAll(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
         data.keys().hasOnly([
           'showAuthorCredit',
           'masterLogoDataUrl',
+          'openingSoundPreset',
+          'openingSoundDataUrl',
+          'openingSoundName',
           'appsScriptUrl',
           'spreadsheetUrl',
           'updatedBy',
@@ -285,6 +320,9 @@ service cloud.firestore {
         ]) &&
         data.showAuthorCredit is bool &&
         (!('masterLogoDataUrl' in data) || data.masterLogoDataUrl == null || (data.masterLogoDataUrl is string && data.masterLogoDataUrl.size() <= 180000)) &&
+        (!('openingSoundPreset' in data) || data.openingSoundPreset == null || (data.openingSoundPreset is string && data.openingSoundPreset.size() >= 1 && data.openingSoundPreset.size() <= 40)) &&
+        (!('openingSoundDataUrl' in data) || data.openingSoundDataUrl == null || (data.openingSoundDataUrl is string && data.openingSoundDataUrl.size() <= 650000)) &&
+        (!('openingSoundName' in data) || data.openingSoundName == null || (data.openingSoundName is string && data.openingSoundName.size() <= 160)) &&
         (!('appsScriptUrl' in data) || (data.appsScriptUrl is string && data.appsScriptUrl.size() <= 400)) &&
         (!('spreadsheetUrl' in data) || (data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 400)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
@@ -507,8 +545,27 @@ service cloud.firestore {
       allow delete: if isValidId(schoolId) && isAdmin();
     }
 
+    match /schoolAuthLookup/{lookupKey} {
+      // Strictly non-PII credential lookup by exact deterministic key (u_{username} or e_{sha256_email}); list is Admin-only.
+      allow get: if isValidId(lookupKey);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(lookupKey) &&
+        isAdmin() &&
+        isValidSchoolAuthLookup(incoming(), lookupKey) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(lookupKey) &&
+        isAdmin() &&
+        isValidSchoolAuthLookup(incoming(), lookupKey) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(lookupKey) && isAdmin();
+    }
+
     match /appSettings/{settingId} {
-      // 'global' stores strictly non-PII UI configuration (login logo, author credit toggle, public Apps Script endpoint)
+      // 'global' stores strictly non-PII UI configuration (login logo, global opening sound, author credit toggle, public Apps Script endpoint)
       allow get: if isValidId(settingId) && (settingId == 'global' || isVerified());
       allow list: if isVerified() && isAdmin();
 
