@@ -241,13 +241,13 @@ export function BelDisplayView({
               ? 'Latar Belakang Aktif'
               : 'Latar Belakang Siaga'}
           </span>
-          <span className="text-slate-400 hidden md:inline whitespace-nowrap">
+          <span className="text-slate-400 inline whitespace-nowrap">
             Karakter: {charMeta.label}
           </span>
         </div>
 
         {/* Zone 3: Primary Controls */}
-        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+        <div className="flex items-center gap-2.5 max-w-full min-w-0 flex-wrap">
           {onToggleBellMuted && (
             <button
               type="button"
@@ -300,7 +300,7 @@ export function BelDisplayView({
             ) : (
               <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">
+            <span>
               {isFullscreen ? 'Keluar Fullscreen' : 'Layar Penuh'}
             </span>
           </button>
@@ -351,7 +351,7 @@ export function BelDisplayView({
             <div className="py-2">
               <div
                 data-testid="display-digital-clock"
-                className="font-mono tabular-nums text-6xl sm:text-7xl xl:text-8xl font-bold tracking-tight text-white leading-none"
+                className="font-mono tabular-nums text-5xl sm:text-7xl xl:text-8xl font-bold tracking-tight text-white leading-none"
               >
                 {formatClock24(now)}
               </div>
@@ -522,7 +522,7 @@ export function BelDisplayView({
                     <span className="font-mono tabular-nums text-xs font-bold shrink-0">
                       {step.number}.
                     </span>
-                    <span className="text-xs font-semibold whitespace-nowrap">
+                    <span className="text-xs font-semibold truncate">
                       {step.label}
                     </span>
                   </div>
@@ -547,7 +547,7 @@ export function BelDisplayView({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
               {QUICK_TRIGGER_PRESETS.map((preset) => {
                 const Icon = getQuickIcon(preset.id);
                 const isEmergency = preset.category === 'darurat';
@@ -563,7 +563,7 @@ export function BelDisplayView({
                         textEn: preset.textEn,
                       })
                     }
-                    className={`rounded-xl border p-3 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                    className={`rounded-xl border p-3 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 last:col-span-2 sm:last:col-span-1 ${
                       isEmergency
                         ? 'border-red-500/40 bg-red-500/15 text-red-100 hover:bg-red-500/25'
                         : 'border-white/10 bg-white/[0.04] text-slate-100 hover:bg-white/[0.09] hover:border-sky-400/40'

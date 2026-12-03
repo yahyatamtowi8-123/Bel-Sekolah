@@ -8,8 +8,12 @@ import {
   formatCountdown,
   getDayKeyFromDate,
   getSessionStatus,
+  inferGenderHintFromVoiceUri,
+  isEnglishVoiceLang,
+  isIndonesianVoiceLang,
   parseBackupPayload,
   parseTimeToSeconds,
+  selectBestVoiceFromList,
   shiftDayScheduleTime,
   shiftTimeString,
   splitAnnouncementPhrases,
@@ -308,4 +312,61 @@ test('buildPlaybackSteps skips bell chimes when bellSoundMuted is true', () => {
     ['speech_id', 'pause_between_languages', 'speech_en']
   );
 });
+
+test('isIndonesianVoiceLang and isEnglishVoiceLang recognize desktop, Android, and iOS locale variants', () => {
+  assert.equal(isIndonesianVoiceLang('id-ID'), true);
+  assert.equal(isIndonesianVoiceLang('id_ID'), true);
+  assert.equal(isIndonesianVoiceLang('in-ID'), true);
+  assert.equal(isIndonesianVoiceLang('in_ID'), true);
+  assert.equal(isIndonesianVoiceLang('ind'), true);
+  assert.equal(isIndonesianVoiceLang('en-US'), false);
+
+  assert.equal(isEnglishVoiceLang('en-US'), true);
+  assert.equal(isEnglishVoiceLang('en_GB'), true);
+  assert.equal(isEnglishVoiceLang('eng'), true);
+  assert.equal(isEnglishVoiceLang('id-ID'), false);
+});
+
+test('selectBestVoiceFromList matches exact URI or preserves Laptop gender hint on Tablet/HP voices', () => {
+  const androidTabletVoices = [
+    { voiceURI: 'id-id-x-ide-local', name: 'Indonesian Male', lang: 'in_ID' },
+    { voiceURI: 'id-id-x-idd-local', name: 'Indonesian Female', lang: 'id-ID' },
+    { voiceURI: 'en-gb-x-gba-local', name: 'English UK', lang: 'en_GB' },
+    { voiceURI: 'en-us-x-tpf-local', name: 'English US Female', lang: 'en-US' },
+  ];
+
+  // Exact match on same device
+  const exact = selectBestVoiceFromList(
+    androidTabletVoices,
+    'id-ID',
+    'auto',
+    'id-id-x-ide-local'
+  );
+  assert.equal(exact?.voiceURI, 'id-id-x-ide-local');
+
+  // Laptop female URI synced to Tablet/HP -> preserves female hint
+  assert.equal(inferGenderHintFromVoiceUri('Microsoft Gadis Online (Natural) - Indonesian'), 'female');
+  const syncedFemale = selectBestVoiceFromList(
+    androidTabletVoices,
+    'id-ID',
+    'auto',
+    'Microsoft Gadis Online (Natural) - Indonesian'
+  );
+  assert.equal(syncedFemale?.voiceURI, 'id-id-x-idd-local');
+
+  // Laptop male URI synced to Tablet/HP -> preserves male hint
+  assert.equal(inferGenderHintFromVoiceUri('Microsoft Ardi Online (Natural) - Indonesian'), 'male');
+  const syncedMale = selectBestVoiceFromList(
+    androidTabletVoices,
+    'id-ID',
+    'auto',
+    'Microsoft Ardi Online (Natural) - Indonesian'
+  );
+  assert.equal(syncedMale?.voiceURI, 'id-id-x-ide-local');
+
+  // English prioritizes en-US over en-GB when auto
+  const bestEn = selectBestVoiceFromList(androidTabletVoices, 'en-US', 'auto', '');
+  assert.equal(bestEn?.voiceURI, 'en-us-x-tpf-local');
+});
+
 

@@ -138,7 +138,7 @@ export function ClockAndStatusPanel({
           <div>
             <div
               data-testid="digital-clock"
-              className="font-mono tabular-nums text-5xl sm:text-6xl font-bold tracking-tight text-white"
+              className="font-mono tabular-nums text-4xl sm:text-6xl font-bold tracking-tight text-white"
             >
               {formatClock24(now)}
             </div>
@@ -320,7 +320,7 @@ export function ClockAndStatusPanel({
                   >
                     {step.number}.
                   </span>
-                  <span className="text-xs font-semibold whitespace-nowrap">
+                  <span className="text-xs font-semibold truncate">
                     {step.label}
                   </span>
                 </div>

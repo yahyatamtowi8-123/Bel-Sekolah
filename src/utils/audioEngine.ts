@@ -6,7 +6,11 @@ import type {
   PlaybackStep,
   VoiceGenderPreference,
 } from '../types/bell';
-import { buildPlaybackSteps, splitAnnouncementPhrases } from './scheduleLogic';
+import {
+  buildPlaybackSteps,
+  selectBestVoiceFromList,
+  splitAnnouncementPhrases,
+} from './scheduleLogic';
 
 export interface PlaybackCallbacks {
   onStageChange: (stage: PlaybackStage, title: string) => void;
@@ -71,7 +75,7 @@ class SchoolAudioEngine {
     try {
       const ctx = this.ensureAudioContext();
       if (ctx) {
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           await ctx.resume().catch(() => {});
         }
         if (ctx.state !== 'running') {
@@ -88,11 +92,11 @@ class SchoolAudioEngine {
       }
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.getVoices();
-        const warmup = new SpeechSynthesisUtterance('');
-        warmup.volume = 0;
         try {
-          window.speechSynthesis.speak(warmup);
+          window.speechSynthesis.getVoices();
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
         } catch {
           // Ignore browser-specific warmup quirks
         }
@@ -116,7 +120,7 @@ class SchoolAudioEngine {
       const ok = await this.unlock();
       if (ok && !disposed) {
         onUnlocked?.(true);
-        cleanup();
+        cleanupGestureListeners();
       }
     };
 
@@ -124,22 +128,38 @@ class SchoolAudioEngine {
       void tryAutoUnlock();
     };
 
-    const cleanup = () => {
+    const visibilityHandler = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void this.resumeIfSuspended();
+      }
+    };
+
+    const cleanupGestureListeners = () => {
       window.removeEventListener('pointerdown', handler, true);
-      window.removeEventListener('keydown', handler, true);
+      window.removeEventListener('touchend', handler, true);
       window.removeEventListener('touchstart', handler, true);
+      window.removeEventListener('click', handler, true);
+      window.removeEventListener('keydown', handler, true);
     };
 
     window.addEventListener('pointerdown', handler, { capture: true, passive: true });
-    window.addEventListener('keydown', handler, { capture: true, passive: true });
+    window.addEventListener('touchend', handler, { capture: true, passive: true });
     window.addEventListener('touchstart', handler, { capture: true, passive: true });
+    window.addEventListener('click', handler, { capture: true, passive: true });
+    window.addEventListener('keydown', handler, { capture: true, passive: true });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', visibilityHandler);
+    }
 
     // Attempt immediately in case browser allows autoplay or already has user activation
     void tryAutoUnlock();
 
     return () => {
       disposed = true;
-      cleanup();
+      cleanupGestureListeners();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', visibilityHandler);
+      }
     };
   }
 
@@ -167,7 +187,7 @@ class SchoolAudioEngine {
 
     const ctx = this.ensureAudioContext();
     if (ctx) {
-      if (ctx.state === 'suspended') {
+      if (ctx.state !== 'running') {
         try {
           await ctx.resume();
         } catch {
@@ -207,7 +227,7 @@ class SchoolAudioEngine {
   }
 
   public async resumeIfSuspended(): Promise<void> {
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+    if (this.audioCtx && this.audioCtx.state !== 'running') {
       try {
         await this.audioCtx.resume();
       } catch {
@@ -516,7 +536,7 @@ class SchoolAudioEngine {
       return;
     }
 
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       try {
         await ctx.resume();
       } catch {
@@ -830,6 +850,13 @@ class SchoolAudioEngine {
           done();
           return;
         }
+        if (synth.paused) {
+          try {
+            synth.resume();
+          } catch {
+            // ignore
+          }
+        }
         if (synth.speaking) {
           startedSpeaking = true;
         } else if (startedSpeaking) {
@@ -841,6 +868,9 @@ class SchoolAudioEngine {
       utterance.onerror = () => done();
 
       try {
+        if (synth.paused) {
+          synth.resume();
+        }
         synth.speak(utterance);
       } catch {
         done();
@@ -855,52 +885,7 @@ export function selectBestVoice(
   genderPref: VoiceGenderPreference,
   preferredVoiceUri: string
 ): SpeechSynthesisVoice | null {
-  if (!voices.length) return null;
-
-  if (preferredVoiceUri) {
-    const exact = voices.find((v) => v.voiceURI === preferredVoiceUri);
-    if (exact) return exact;
-  }
-
-  const langPrefix = lang === 'id-ID' ? 'id' : 'en';
-  const candidates = voices.filter((v) =>
-    v.lang.toLowerCase().startsWith(langPrefix)
-  );
-  if (!candidates.length) {
-    return voices[0] ?? null;
-  }
-
-  const localeSorted =
-    lang === 'en-US'
-      ? [...candidates].sort((a, b) => {
-          const score = (v: SpeechSynthesisVoice) => {
-            const l = v.lang.toLowerCase();
-            if (l === 'en-us') return 0;
-            if (l === 'en-gb') return 1;
-            return 2;
-          };
-          return score(a) - score(b);
-        })
-      : candidates;
-
-  if (genderPref === 'auto') {
-    const natural = localeSorted.find(
-      (v) =>
-        /natural|google|samantha|ardi|gadis|jenny|aria|zira|david|daniel/i.test(
-          v.name
-        )
-    );
-    return natural ?? localeSorted[0];
-  }
-
-  const femaleRegex =
-    /female|woman|gadis|samantha|jenny|aria|zira|karen|susan|victoria|serena|hazel|libby|sonia|natasha/i;
-  const maleRegex =
-    /male|man|ardi|david|daniel|mark|george|ryan|guy|christopher|arthur/i;
-
-  const targetRegex = genderPref === 'female' ? femaleRegex : maleRegex;
-  const matched = localeSorted.find((v) => targetRegex.test(v.name));
-  return matched ?? localeSorted[0];
+  return selectBestVoiceFromList(voices, lang, genderPref, preferredVoiceUri);
 }
 
 export const audioEngine = new SchoolAudioEngine();

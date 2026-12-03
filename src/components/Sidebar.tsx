@@ -248,7 +248,7 @@ export function Sidebar({
                   ? 'Pusat Kontrol Sistem'
                   : identity.name}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate hidden sm:block">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate block">
                 {session.username} · {identity.subtitle || 'Sistem Bel'}
               </div>
               <button
@@ -268,7 +268,7 @@ export function Sidebar({
                 type="button"
                 role="switch"
                 aria-checked={masterEnabled}
-                aria-label="Sakelar Utama Otomatis"
+                aria-label="Sakelar Utama Sistem Bel Otomatis"
                 onClick={onToggleMaster}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   masterEnabled
@@ -277,16 +277,17 @@ export function Sidebar({
                 }`}
               >
                 <Power className="h-3.5 w-3.5" aria-hidden="true" />
-                {masterEnabled ? 'ON' : 'OFF'}
+                {masterEnabled ? 'Aktif (ON)' : 'Nonaktif (OFF)'}
               </button>
             )}
             <button
               type="button"
               onClick={onLogout}
-              aria-label="Keluar"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40 cursor-pointer"
+              aria-label="Keluar Akun"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40 whitespace-nowrap cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Keluar Akun</span>
             </button>
           </div>
         </div>
@@ -405,12 +406,86 @@ export function Sidebar({
           })}
         </nav>
 
-        {/* Mobile Menu Bar Bottom Credit */}
-        {showAuthorCredit && (
-          <div className="lg:hidden pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 text-center">
-            Application Created By: Tamtowi Yahya
+        {/* Mobile & Tablet Status Strip + Install + Author Credit (Matches Desktop Footer) */}
+        <div className="lg:hidden pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] font-medium">
+            {!isMasterAdmin && (
+              <span
+                className={`inline-flex items-center gap-1.5 ${
+                  audioUnlocked
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-blue-700 dark:text-sky-400'
+                }`}
+              >
+                <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {audioUnlocked ? 'Audio Browser Otomatis Aktif' : 'Audio Browser Siaga'}
+                </span>
+              </span>
+            )}
+
+            <span
+              className={`inline-flex items-center gap-1.5 ${
+                isOnline
+                  ? 'text-slate-600 dark:text-slate-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              {isOnline ? (
+                <Wifi
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+              ) : (
+                <WifiOff
+                  className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {!isOnline
+                  ? 'Mode Offline Aktif'
+                  : swReady
+                  ? 'Siap Offline (PWA)'
+                  : 'Online'}
+              </span>
+            </span>
+
+            {isMasterAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectView('backup');
+                  onSelectBackupSub('cloud_sync');
+                }}
+                className={`inline-flex items-center gap-1.5 hover:underline cursor-pointer ${
+                  anyCloudSyncing
+                    ? 'text-blue-700 dark:text-sky-400'
+                    : anyCloudSynced
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Cloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {anyCloudSyncing
+                    ? 'Sinkronisasi Cloud...'
+                    : anyCloudSynced
+                    ? 'DB Cloud Tersinkron'
+                    : 'Atur DB Cloud / Sheet'}
+                </span>
+              </button>
+            )}
+
+            <PWAInstallButton compact />
           </div>
-        )}
+
+          {showAuthorCredit && (
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 text-center">
+              Application Created By: Tamtowi Yahya
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Desktop Status, Sync, Logout & Conditional Author Credit Footer */}

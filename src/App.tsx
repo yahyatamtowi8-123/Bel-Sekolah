@@ -2014,14 +2014,14 @@ export default function App() {
       {/* Right Column: Fixed Header/Sub-Menu + Independently Scrollable Page Viewport */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden relative z-10">
         {/* Top Bar Contract */}
-        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-5 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-4">
+        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
           <div className="min-w-0">
             <h1 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white truncate">
               {viewTitle}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-2 sm:gap-2.5 max-w-full min-w-0 flex-wrap justify-start sm:justify-end">
             {!isOnline && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2030,7 +2030,7 @@ export default function App() {
             )}
 
             {!isMasterAdmin && backgroundKeepaliveActive && (
-              <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
                 <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                 Latar Belakang Aktif
               </span>
@@ -2056,8 +2056,7 @@ export default function App() {
                 ) : (
                   <>
                     <VolumeX className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                    <span className="hidden sm:inline">Nonaktifkan Suara Bel</span>
-                    <span className="sm:hidden">Bel Mati</span>
+                    <span>Nonaktifkan Suara Bel</span>
                   </>
                 )}
               </button>
@@ -2068,7 +2067,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleStopAudio}
-                  className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   Hentikan Audio (Stop)
@@ -2083,8 +2082,7 @@ export default function App() {
                     className="h-3.5 w-3.5 text-sky-400 dark:text-slate-950"
                     aria-hidden="true"
                   />
-                  <span className="sm:hidden">Layar Bel</span>
-                  <span className="hidden sm:inline">Tampilan Utama Bel (Fullscreen)</span>
+                  <span>Tampilan Utama Bel (Fullscreen)</span>
                 </button>
               ))}
           </div>

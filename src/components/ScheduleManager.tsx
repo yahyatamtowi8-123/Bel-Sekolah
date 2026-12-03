@@ -146,8 +146,8 @@ export function ScheduleManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden">
-            <span className="px-2.5 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400 border-r border-slate-200 dark:border-slate-700 flex items-center gap-1">
+          <div className="inline-flex flex-wrap items-center max-w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden">
+            <span className="px-2.5 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400 border-r border-slate-200 dark:border-slate-700 flex items-center gap-1 whitespace-nowrap">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               Geser Waktu:
             </span>

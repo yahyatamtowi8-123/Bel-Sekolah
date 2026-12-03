@@ -11,6 +11,7 @@ import type {
   SessionCategory,
   SessionStatusSummary,
   SpeechEnergyLevel,
+  VoiceGenderPreference,
   WeeklySchedule,
 } from '../types/bell';
 
@@ -606,3 +607,113 @@ export function parseBackupPayload(rawJson: string): {
     return { ok: false, error: 'Gagal membaca file JSON. Pastikan format benar.' };
   }
 }
+
+export interface VoiceDescriptor {
+  voiceURI: string;
+  name: string;
+  lang: string;
+}
+
+export function isIndonesianVoiceLang(lang: string): boolean {
+  const normalized = lang.trim().toLowerCase().replace('_', '-');
+  return (
+    normalized === 'id' ||
+    normalized.startsWith('id-') ||
+    normalized === 'in' ||
+    normalized.startsWith('in-') ||
+    normalized === 'ind'
+  );
+}
+
+export function isEnglishVoiceLang(lang: string): boolean {
+  const normalized = lang.trim().toLowerCase().replace('_', '-');
+  return (
+    normalized === 'en' ||
+    normalized.startsWith('en-') ||
+    normalized === 'eng'
+  );
+}
+
+export function inferGenderHintFromVoiceUri(
+  voiceUri: string
+): VoiceGenderPreference | null {
+  if (!voiceUri) return null;
+  const femaleRegex =
+    /female|woman|wanita|perempuan|gadis|damayanti|samantha|jenny|aria|zira|karen|susan|victoria|serena|hazel|libby|sonia|natasha|id-id-x-(?:idd|idc)|en-us-x-(?:sfg|iob|tpf)/i;
+  const maleRegex =
+    /\bmale\b|man|pria|laki|ardi|andika|david|daniel|mark|george|ryan|guy|christopher|arthur|id-id-x-(?:ide|dfz)|en-us-x-(?:iom|iol|tpd)/i;
+
+  if (femaleRegex.test(voiceUri)) return 'female';
+  if (maleRegex.test(voiceUri)) return 'male';
+  return null;
+}
+
+export function selectBestVoiceFromList<T extends VoiceDescriptor>(
+  voices: T[],
+  lang: 'id-ID' | 'en-US',
+  genderPref: VoiceGenderPreference,
+  preferredVoiceUri: string
+): T | null {
+  if (!voices.length) return null;
+
+  if (preferredVoiceUri) {
+    const exact = voices.find((v) => v.voiceURI === preferredVoiceUri);
+    if (exact) return exact;
+  }
+
+  const candidates = voices.filter((v) =>
+    lang === 'id-ID'
+      ? isIndonesianVoiceLang(v.lang)
+      : isEnglishVoiceLang(v.lang)
+  );
+  if (!candidates.length) {
+    return voices[0] ?? null;
+  }
+
+  const localeSorted =
+    lang === 'en-US'
+      ? [...candidates].sort((a, b) => {
+          const score = (v: T) => {
+            const l = v.lang.toLowerCase().replace('_', '-');
+            if (l === 'en-us') return 0;
+            if (l === 'en-gb') return 1;
+            return 2;
+          };
+          return score(a) - score(b);
+        })
+      : [...candidates].sort((a, b) => {
+          const score = (v: T) => {
+            const l = v.lang.toLowerCase().replace('_', '-');
+            if (l === 'id-id') return 0;
+            if (l === 'in-id') return 1;
+            return 2;
+          };
+          return score(a) - score(b);
+        });
+
+  const inferredGender =
+    genderPref === 'auto' && preferredVoiceUri
+      ? inferGenderHintFromVoiceUri(preferredVoiceUri) ?? 'auto'
+      : genderPref;
+
+  if (inferredGender === 'auto') {
+    const natural = localeSorted.find((v) =>
+      /natural|google|samantha|damayanti|ardi|gadis|jenny|aria|zira|david|daniel/i.test(
+        v.name
+      )
+    );
+    return natural ?? localeSorted[0];
+  }
+
+  const femaleRegex =
+    /female|woman|wanita|gadis|damayanti|samantha|jenny|aria|zira|karen|susan|victoria|serena|hazel|libby|sonia|natasha|id-id-x-(?:idd|idc)/i;
+  const maleRegex =
+    /\bmale\b|man|pria|ardi|andika|david|daniel|mark|george|ryan|guy|christopher|arthur|id-id-x-(?:ide|dfz)/i;
+
+  const targetRegex = inferredGender === 'female' ? femaleRegex : maleRegex;
+  const matched = localeSorted.find(
+    (v) => targetRegex.test(v.name) || targetRegex.test(v.voiceURI)
+  );
+  return matched ?? localeSorted[0];
+}
+

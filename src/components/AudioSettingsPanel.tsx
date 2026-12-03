@@ -30,6 +30,10 @@ import {
   SPEECH_ENERGY_META,
   VOICE_CHARACTER_META,
 } from '../utils/categoryMeta';
+import {
+  isEnglishVoiceLang,
+  isIndonesianVoiceLang,
+} from '../utils/scheduleLogic';
 
 export type AudioSubView =
   | 'karakter'
@@ -109,16 +113,26 @@ export function AudioSettingsPanel({
       return;
     }
     loadVoices();
+    const timers = [250, 900, 2200].map((ms) =>
+      window.setTimeout(loadVoices, ms)
+    );
     window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
     return () => {
+      timers.forEach((id) => window.clearTimeout(id));
       window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
     };
   }, [loadVoices]);
 
-  const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id'));
-  const nonIdVoices = voices.filter((v) => !v.lang.toLowerCase().startsWith('id'));
-  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-  const nonEnVoices = voices.filter((v) => !v.lang.toLowerCase().startsWith('en'));
+  const idVoices = voices.filter((v) => isIndonesianVoiceLang(v.lang));
+  const nonIdVoices = voices.filter((v) => !isIndonesianVoiceLang(v.lang));
+  const enVoices = voices.filter((v) => isEnglishVoiceLang(v.lang));
+  const nonEnVoices = voices.filter((v) => !isEnglishVoiceLang(v.lang));
+  const hasSyncedIdFallback =
+    Boolean(settings.preferredVoiceIdUri) &&
+    !voices.some((v) => v.voiceURI === settings.preferredVoiceIdUri);
+  const hasSyncedEnFallback =
+    Boolean(settings.preferredVoiceEnUri) &&
+    !voices.some((v) => v.voiceURI === settings.preferredVoiceEnUri);
   const bellMuted = Boolean(settings.bellSoundMuted);
 
   const handleAudioUpload = (
@@ -492,7 +506,7 @@ export function AudioSettingsPanel({
                     openingChime: e.target.value as ChimePresetId,
                   })
                 }
-                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               >
                 {CHIME_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
@@ -551,6 +565,11 @@ export function AudioSettingsPanel({
                 </div>
               )}
             </div>
+            {settings.openingChime === 'custom' && !settings.customOpeningAudioDataUrl && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md px-2.5 py-1.5">
+                File MP3 kustom tersimpan lokal di perangkat asal — perangkat ini otomatis memakai nada bel standar sampai file MP3 diunggah di sini.
+              </p>
+            )}
           </div>
 
           {/* Closing Chime */}
@@ -571,7 +590,7 @@ export function AudioSettingsPanel({
                     closingChime: e.target.value as ChimePresetId,
                   })
                 }
-                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               >
                 {CHIME_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
@@ -630,6 +649,11 @@ export function AudioSettingsPanel({
                 </div>
               )}
             </div>
+            {settings.closingChime === 'custom' && !settings.customClosingAudioDataUrl && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md px-2.5 py-1.5">
+                File MP3 kustom tersimpan lokal di perangkat asal — perangkat ini otomatis memakai nada bel standar sampai file MP3 diunggah di sini.
+              </p>
+            )}
           </div>
         </div>
 
@@ -700,7 +724,7 @@ export function AudioSettingsPanel({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div>
+          <div className="flex flex-col justify-between">
             <label
               htmlFor="language-mode-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
@@ -724,7 +748,7 @@ export function AudioSettingsPanel({
             </select>
           </div>
 
-          <div>
+          <div className="flex flex-col justify-between">
             <label
               htmlFor="voice-gender-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
@@ -748,7 +772,7 @@ export function AudioSettingsPanel({
             </select>
           </div>
 
-          <div>
+          <div className="flex flex-col justify-between">
             <label
               htmlFor="voice-id-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
@@ -766,11 +790,16 @@ export function AudioSettingsPanel({
                     preferredVoiceIdUri: e.target.value,
                   })
                 }
-                className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               >
                 <option value="">
                   Otomatis ({idVoices.length} voice id-ID · total {voices.length} perangkat)
                 </option>
+                {hasSyncedIdFallback && (
+                  <option value={settings.preferredVoiceIdUri}>
+                    Tersinkron: {settings.preferredVoiceIdUri} (Fallback lokal aktif)
+                  </option>
+                )}
                 {idVoices.length > 0 && (
                   <optgroup label="Bahasa Indonesia (id-ID)">
                     {idVoices.map((v) => (
@@ -808,7 +837,7 @@ export function AudioSettingsPanel({
             </div>
           </div>
 
-          <div>
+          <div className="flex flex-col justify-between">
             <label
               htmlFor="voice-en-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
@@ -826,11 +855,16 @@ export function AudioSettingsPanel({
                     preferredVoiceEnUri: e.target.value,
                   })
                 }
-                className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               >
                 <option value="">
                   Otomatis ({enVoices.length} voice en · total {voices.length} perangkat)
                 </option>
+                {hasSyncedEnFallback && (
+                  <option value={settings.preferredVoiceEnUri}>
+                    Tersinkron: {settings.preferredVoiceEnUri} (Fallback lokal aktif)
+                  </option>
+                )}
                 {enVoices.length > 0 && (
                   <optgroup label="English (en-US / en-GB)">
                     {enVoices.map((v) => (

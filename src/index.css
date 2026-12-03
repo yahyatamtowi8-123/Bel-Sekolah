@@ -48,6 +48,10 @@
   h1, h2, h3, h4 {
     font-family: var(--app-font-display);
   }
+
+  button, [role="button"], select, input {
+    touch-action: manipulation;
+  }
 }
 
 .tabular-nums {

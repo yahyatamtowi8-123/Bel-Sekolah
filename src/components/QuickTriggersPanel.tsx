@@ -81,7 +81,7 @@ export function QuickTriggersPanel({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
         {QUICK_TRIGGER_PRESETS.map((preset) => {
           const isEmergency = preset.category === 'darurat';
           return (
