@@ -20,6 +20,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   customClosingAudioDataUrl: null,
   customClosingAudioName: null,
   bellVolume: 0.85,
+  bellSoundMuted: false,
   speechVolume: 1.0,
   speechRate: 0.98,
   speechPitch: 1.04,

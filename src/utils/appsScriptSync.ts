@@ -5,6 +5,7 @@ import type {
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
+  SchoolActivityEntry,
   SchoolApprovalStatus,
   SchoolIdentity,
 } from '../types/bell';
@@ -30,7 +31,25 @@ export interface AppsScriptSyncPayload {
   customPresets: CustomAnnouncementPreset[];
   broadcastLog: BroadcastLogEntry[];
   showAuthorCredit?: boolean;
+  masterLogoDataUrl?: string | null;
   schoolAccounts?: SchoolAccount[];
+  schoolActivities?: SchoolActivityEntry[];
+}
+
+export interface SchoolWorkspaceRemoteData {
+  schoolId: string;
+  schoolUsername: string;
+  syncedAt: string;
+  schoolIdentity: SchoolIdentity;
+  activeProfile: ScheduleProfileId;
+  masterEnabled: boolean;
+  audioSettings: Omit<
+    AudioSettings,
+    'customOpeningAudioDataUrl' | 'customClosingAudioDataUrl'
+  >;
+  profileSchedules: ProfileSchedulesMap;
+  customPresets: CustomAnnouncementPreset[];
+  broadcastLog: BroadcastLogEntry[];
 }
 
 export interface AppsScriptPullResult {
@@ -63,13 +82,22 @@ export function buildAppsScriptPayload(input: {
   customPresets: CustomAnnouncementPreset[];
   broadcastLog: BroadcastLogEntry[];
   showAuthorCredit?: boolean;
+  masterLogoDataUrl?: string | null;
   schoolAccounts?: SchoolAccount[];
+  schoolActivities?: SchoolActivityEntry[];
 }): AppsScriptSyncPayload {
   const {
     customOpeningAudioDataUrl: _openData,
     customClosingAudioDataUrl: _closeData,
     ...safeAudio
   } = input.audioSettings;
+
+  const safeLogo =
+    input.masterLogoDataUrl && input.masterLogoDataUrl.length <= 180000
+      ? input.masterLogoDataUrl
+      : input.masterLogoDataUrl === null
+      ? null
+      : undefined;
 
   return {
     action: 'sync_all',
@@ -87,8 +115,12 @@ export function buildAppsScriptPayload(input: {
     ...(typeof input.showAuthorCredit === 'boolean'
       ? { showAuthorCredit: input.showAuthorCredit }
       : {}),
+    ...(safeLogo !== undefined ? { masterLogoDataUrl: safeLogo } : {}),
     ...(Array.isArray(input.schoolAccounts)
       ? { schoolAccounts: input.schoolAccounts }
+      : {}),
+    ...(Array.isArray(input.schoolActivities)
+      ? { schoolActivities: input.schoolActivities.slice(0, 150) }
       : {}),
   };
 }
@@ -278,7 +310,12 @@ export async function updateSchoolStatusInAppsScript(
 
 export async function fetchSchoolsFromAppsScript(
   url: string
-): Promise<{ ok: boolean; accounts: SchoolAccount[]; showAuthorCredit?: boolean }> {
+): Promise<{
+  ok: boolean;
+  accounts: SchoolAccount[];
+  showAuthorCredit?: boolean;
+  masterLogoDataUrl?: string | null;
+}> {
   const trimmed = url.trim();
   if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return { ok: false, accounts: [] };
@@ -291,6 +328,7 @@ export async function fetchSchoolsFromAppsScript(
       ok?: boolean;
       accounts?: SchoolAccount[];
       showAuthorCredit?: boolean;
+      masterLogoDataUrl?: string | null;
     };
     if (!json || json.ok === false) return { ok: false, accounts: [] };
     return {
@@ -298,9 +336,130 @@ export async function fetchSchoolsFromAppsScript(
       accounts: Array.isArray(json.accounts) ? json.accounts : [],
       showAuthorCredit:
         typeof json.showAuthorCredit === 'boolean' ? json.showAuthorCredit : undefined,
+      masterLogoDataUrl:
+        typeof json.masterLogoDataUrl === 'string'
+          ? json.masterLogoDataUrl
+          : json.masterLogoDataUrl === null
+          ? null
+          : undefined,
     };
   } catch {
     return { ok: false, accounts: [] };
+  }
+}
+
+export async function saveSchoolWorkspaceToAppsScript(
+  url: string,
+  workspace: SchoolWorkspaceRemoteData
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'save_school_workspace',
+        schoolId: workspace.schoolId,
+        schoolUsername: workspace.schoolUsername,
+        workspace,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    return { ok: json.ok !== false, error: json.error };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal sinkronisasi workspace sekolah.',
+    };
+  }
+}
+
+export async function loadSchoolWorkspaceFromAppsScript(
+  url: string,
+  schoolId: string
+): Promise<{ ok: boolean; workspace?: Partial<SchoolWorkspaceRemoteData> | null }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || !schoolId || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    const res = await fetch(
+      `${trimmed}${sep}action=load_school_workspace&schoolId=${encodeURIComponent(schoolId)}`,
+      { method: 'GET' }
+    );
+    if (!res.ok) return { ok: false };
+    const json = (await res.json()) as {
+      ok?: boolean;
+      workspace?: Partial<SchoolWorkspaceRemoteData> | null;
+    };
+    if (!json || json.ok === false) return { ok: false };
+    return { ok: true, workspace: json.workspace ?? null };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function logActivityToAppsScript(
+  url: string,
+  entry: SchoolActivityEntry
+): Promise<{ ok: boolean }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'log_activity',
+        activity: entry,
+      }),
+    });
+    if (!res.ok) return { ok: false };
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchActivitiesFromAppsScript(
+  url: string,
+  schoolId?: string
+): Promise<{ ok: boolean; activities: SchoolActivityEntry[] }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false, activities: [] };
+  }
+  try {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    const qs = schoolId
+      ? `&schoolId=${encodeURIComponent(schoolId)}`
+      : '';
+    const res = await fetch(
+      `${trimmed}${sep}action=list_activities${qs}`,
+      { method: 'GET' }
+    );
+    if (!res.ok) return { ok: false, activities: [] };
+    const json = (await res.json()) as {
+      ok?: boolean;
+      activities?: SchoolActivityEntry[];
+    };
+    if (!json || json.ok === false) return { ok: false, activities: [] };
+    return {
+      ok: true,
+      activities: Array.isArray(json.activities) ? json.activities : [],
+    };
+  } catch {
+    return { ok: false, activities: [] };
   }
 }
 
@@ -309,7 +468,8 @@ export function generateSchoolBellAppsScriptCode(): string {
 // GOOGLE APPS SCRIPT - DATABASE SPREADSHEET BEL SEKOLAH DWIBAHASA
 // Tempelkan kode ini di: Spreadsheet > Ekstensi > Apps Script > Deploy Web App
 // Akses: "Anyone" (Siapa saja), Jalankan sebagai: "Me" (Saya)
-// Mendukung Sinkronisasi Jadwal + Pendaftaran & Konfirmasi Akun Sekolah!
+// Mendukung Sinkronisasi Multi-Perangkat: Jadwal per Sekolah, Daftar Sekolah,
+// Logo Global, serta Riwayat & Aktivitas Admin Sekolah.
 // =====================================================================
 
 var DAYS = ['senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu'];
@@ -368,6 +528,45 @@ function writeAccountsToSheet(ss, accounts) {
   }
 }
 
+function readActivitiesFromSheet(ss, filterSchoolId) {
+  var sh = ss.getSheetByName('Sekolah_Aktivitas');
+  if (!sh || sh.getLastRow() < 2) return [];
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues();
+  return rows.filter(function(r) {
+    if (!r[0]) return false;
+    if (filterSchoolId && String(r[1]) !== String(filterSchoolId)) return false;
+    return true;
+  }).map(function(r) {
+    return {
+      id: String(r[0]),
+      schoolId: String(r[1]),
+      schoolName: String(r[2]),
+      username: String(r[3]),
+      actionType: String(r[4]) || 'broadcast',
+      description: String(r[5]),
+      timeLabel: String(r[6]),
+      timestamp: String(r[7])
+    };
+  });
+}
+
+function appendActivityToSheet(ss, act) {
+  var headers = ['ID', 'School_ID', 'Nama_Sekolah', 'Username', 'Jenis_Aktivitas', 'Keterangan', 'Jam', 'Timestamp'];
+  var sh = getOrCreateSheet(ss, 'Sekolah_Aktivitas', headers);
+  var existing = readActivitiesFromSheet(ss, '');
+  if (existing.some(function(item) { return item.id === act.id; })) {
+    return;
+  }
+  sh.insertRowBefore(2);
+  sh.getRange(2, 1, 1, 8).setValues([[
+    act.id, act.schoolId, act.schoolName, act.username,
+    act.actionType, act.description, act.timeLabel, act.timestamp
+  ]]);
+  if (sh.getLastRow() > 202) {
+    sh.deleteRows(202, sh.getLastRow() - 201);
+  }
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'load';
@@ -377,6 +576,7 @@ function doGet(e) {
       var accounts = readAccountsFromSheet(ss);
       var shDb = ss.getSheetByName('DB_JSON');
       var showCredit = true;
+      var masterLogoDataUrl = null;
       if (shDb && shDb.getLastRow() >= 2) {
         var rawState = shDb.getRange(2, 2).getValue();
         if (rawState) {
@@ -384,9 +584,37 @@ function doGet(e) {
           if (typeof parsedState.showAuthorCredit === 'boolean') {
             showCredit = parsedState.showAuthorCredit;
           }
+          if (typeof parsedState.masterLogoDataUrl === 'string') {
+            masterLogoDataUrl = parsedState.masterLogoDataUrl;
+          }
         }
       }
-      return jsonResponse({ ok: true, accounts: accounts, showAuthorCredit: showCredit });
+      return jsonResponse({
+        ok: true,
+        accounts: accounts,
+        showAuthorCredit: showCredit,
+        masterLogoDataUrl: masterLogoDataUrl
+      });
+    }
+
+    if (action === 'load_school_workspace') {
+      var targetId = (e && e.parameter && e.parameter.schoolId) ? e.parameter.schoolId : '';
+      var shWs = ss.getSheetByName('Workspace_Sekolah');
+      if (!shWs || shWs.getLastRow() < 2 || !targetId) {
+        return jsonResponse({ ok: true, workspace: null });
+      }
+      var wsRows = shWs.getRange(2, 1, shWs.getLastRow() - 1, 4).getValues();
+      for (var i = 0; i < wsRows.length; i++) {
+        if (String(wsRows[i][0]) === String(targetId) && wsRows[i][2]) {
+          return jsonResponse({ ok: true, workspace: JSON.parse(wsRows[i][2]) });
+        }
+      }
+      return jsonResponse({ ok: true, workspace: null });
+    }
+
+    if (action === 'list_activities') {
+      var filterId = (e && e.parameter && e.parameter.schoolId) ? e.parameter.schoolId : '';
+      return jsonResponse({ ok: true, activities: readActivitiesFromSheet(ss, filterId) });
     }
 
     var sheetState = ss.getSheetByName('DB_JSON');
@@ -430,6 +658,32 @@ function doPost(e) {
       });
       writeAccountsToSheet(ss, accList);
       return jsonResponse({ ok: true, updated: true });
+    }
+
+    if (payload.action === 'save_school_workspace' && payload.schoolId && payload.workspace) {
+      var shWs = getOrCreateSheet(ss, 'Workspace_Sekolah', ['School_ID', 'Username', 'Payload_JSON', 'Diperbarui']);
+      var wsJson = JSON.stringify(payload.workspace);
+      var foundRow = -1;
+      if (shWs.getLastRow() >= 2) {
+        var ids = shWs.getRange(2, 1, shWs.getLastRow() - 1, 1).getValues();
+        for (var idx = 0; idx < ids.length; idx++) {
+          if (String(ids[idx][0]) === String(payload.schoolId)) {
+            foundRow = idx + 2;
+            break;
+          }
+        }
+      }
+      if (foundRow > 0) {
+        shWs.getRange(foundRow, 1, 1, 4).setValues([[payload.schoolId, payload.schoolUsername || '', wsJson, nowStr]]);
+      } else {
+        shWs.appendRow([payload.schoolId, payload.schoolUsername || '', wsJson, nowStr]);
+      }
+      return jsonResponse({ ok: true, updatedAt: nowStr });
+    }
+
+    if (payload.action === 'log_activity' && payload.activity) {
+      appendActivityToSheet(ss, payload.activity);
+      return jsonResponse({ ok: true, logged: true });
     }
 
     // 1. Sheet Identitas & Status
@@ -496,7 +750,14 @@ function doPost(e) {
       writeAccountsToSheet(ss, payload.schoolAccounts);
     }
 
-    // 6. Sheet DB_JSON untuk Auto-Pull dua arah
+    // 6. Sheet Sekolah_Aktivitas (jika disertakan)
+    if (Array.isArray(payload.schoolActivities)) {
+      payload.schoolActivities.forEach(function(act) {
+        appendActivityToSheet(ss, act);
+      });
+    }
+
+    // 7. Sheet DB_JSON untuk Auto-Pull dua arah
     var shDb = getOrCreateSheet(ss, 'DB_JSON', ['Kunci', 'Payload_JSON', 'Diperbarui']);
     shDb.getRange(2, 1, 1, 3).setValues([['workspace', JSON.stringify(payload), nowStr]]);
 

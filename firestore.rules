@@ -71,6 +71,7 @@ service cloud.firestore {
           'customOpeningAudioName',
           'customClosingAudioName',
           'bellVolume',
+          'bellSoundMuted',
           'speechVolume',
           'speechRate',
           'speechPitch',
@@ -91,6 +92,7 @@ service cloud.firestore {
         cfg.closingChime is string && cfg.closingChime.size() >= 1 && cfg.closingChime.size() <= 40 &&
         (!('customOpeningAudioName' in cfg) || cfg.customOpeningAudioName == null || (cfg.customOpeningAudioName is string && cfg.customOpeningAudioName.size() <= 160)) &&
         (!('customClosingAudioName' in cfg) || cfg.customClosingAudioName == null || (cfg.customClosingAudioName is string && cfg.customClosingAudioName.size() <= 160)) &&
+        (!('bellSoundMuted' in cfg) || cfg.bellSoundMuted is bool) &&
         (!('preferredVoiceIdUri' in cfg) || (cfg.preferredVoiceIdUri is string && cfg.preferredVoiceIdUri.size() <= 200)) &&
         (!('preferredVoiceEnUri' in cfg) || (cfg.preferredVoiceEnUri is string && cfg.preferredVoiceEnUri.size() <= 200)) &&
         cfg.bellVolume is number && cfg.bellVolume >= 0 && cfg.bellVolume <= 1 &&
@@ -273,10 +275,66 @@ service cloud.firestore {
 
     function isValidAppGlobalSettings(data) {
       return data.keys().hasAll(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'showAuthorCredit',
+          'masterLogoDataUrl',
+          'appsScriptUrl',
+          'spreadsheetUrl',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
         data.showAuthorCredit is bool &&
+        (!('masterLogoDataUrl' in data) || data.masterLogoDataUrl == null || (data.masterLogoDataUrl is string && data.masterLogoDataUrl.size() <= 180000)) &&
+        (!('appsScriptUrl' in data) || (data.appsScriptUrl is string && data.appsScriptUrl.size() <= 400)) &&
+        (!('spreadsheetUrl' in data) || (data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 400)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolActivity(data, activityId) {
+      return data.keys().hasAll([
+          'id',
+          'schoolId',
+          'schoolName',
+          'username',
+          'actionType',
+          'description',
+          'timeLabel',
+          'timestamp',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'schoolId',
+          'schoolName',
+          'username',
+          'actionType',
+          'description',
+          'timeLabel',
+          'timestamp',
+          'createdAt'
+        ]) &&
+        data.id is string && data.id == activityId &&
+        isValidId(data.id) &&
+        data.schoolId is string && data.schoolId.size() >= 1 && data.schoolId.size() <= 128 &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 140 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
+        data.actionType in [
+          'login',
+          'logout',
+          'broadcast',
+          'manual_bell',
+          'live_paging',
+          'schedule_edit',
+          'audio_settings',
+          'identity_update',
+          'backup_json',
+          'reset'
+        ] &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.timeLabel is string && data.timeLabel.size() >= 5 && data.timeLabel.size() <= 12 &&
+        data.timestamp is string && data.timestamp.size() >= 10 && data.timestamp.size() <= 40 &&
+        data.createdAt is timestamp;
     }
 
     // Master Gate helper for subcollections
@@ -450,8 +508,9 @@ service cloud.firestore {
     }
 
     match /appSettings/{settingId} {
-      allow get: if isValidId(settingId) && isVerified();
-      allow list: if isVerified();
+      // 'global' stores strictly non-PII UI configuration (login logo, author credit toggle, public Apps Script endpoint)
+      allow get: if isValidId(settingId) && (settingId == 'global' || isVerified());
+      allow list: if isVerified() && isAdmin();
 
       allow create: if isValidId(settingId) &&
         isAdmin() &&
@@ -464,6 +523,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
 
       allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /schoolActivities/{activityId} {
+      allow get: if isValidId(activityId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(activityId) &&
+        isAdmin() &&
+        isValidSchoolActivity(incoming(), activityId) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
     }
   }
 }

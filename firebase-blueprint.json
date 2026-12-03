@@ -230,14 +230,47 @@
     },
     "AppGlobalSettings": {
       "title": "AppGlobalSettings",
-      "description": "Global application settings controlled exclusively by Master Admin.",
+      "description": "Non-PII global application branding logo, author credit switch, and shared Apps Script sync URLs managed by Master Admin.",
       "type": "object",
       "properties": {
         "showAuthorCredit": { "type": "boolean" },
+        "masterLogoDataUrl": { "type": "string", "maxLength": 180000 },
+        "appsScriptUrl": { "type": "string", "maxLength": 400 },
+        "spreadsheetUrl": { "type": "string", "maxLength": 400 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["showAuthorCredit", "updatedBy", "updatedAt"]
+    },
+    "SchoolActivity": {
+      "title": "SchoolActivity",
+      "description": "Operational activity log entry recorded when school admins log in, edit schedules, adjust audio, or broadcast.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actionType": {
+          "type": "string",
+          "enum": ["login", "logout", "broadcast", "manual_bell", "live_paging", "schedule_edit", "audio_settings", "identity_update", "backup_json", "reset"]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "timeLabel": { "type": "string", "minLength": 5, "maxLength": 12 },
+        "timestamp": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "schoolId",
+        "schoolName",
+        "username",
+        "actionType",
+        "description",
+        "timeLabel",
+        "timestamp",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -263,7 +296,11 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AppGlobalSettings" },
-      "description": "Global application appearance/credit switches managed exclusively by Master Admin."
+      "description": "Global application appearance, login logo, and shared Apps Script/Spreadsheet configuration managed exclusively by Master Admin."
+    },
+    "/schoolActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/SchoolActivity" },
+      "description": "Cross-school admin activity audit log synchronized by Master Admin."
     }
   }
 }

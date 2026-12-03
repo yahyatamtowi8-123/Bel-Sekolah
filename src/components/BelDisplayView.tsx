@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bell,
+  BellOff,
   CalendarDays,
   Clock,
   Coffee,
@@ -14,6 +15,7 @@ import {
   Radio,
   Square,
   Users,
+  VolumeX,
   WifiOff,
 } from 'lucide-react';
 import { QUICK_TRIGGER_PRESETS } from '../data/defaultSchedules';
@@ -47,6 +49,7 @@ interface BelDisplayViewProps {
   todayItems: ScheduleItem[];
   activeProfile: ScheduleProfileId;
   masterEnabled: boolean;
+  bellSoundMuted?: boolean;
   backgroundKeepaliveActive: boolean;
   isOnline: boolean;
   isFullscreen: boolean;
@@ -55,13 +58,18 @@ interface BelDisplayViewProps {
   languageMode: LanguageMode;
   voiceCharacter: VoiceCharacterPresetId;
   onToggleMaster: () => void;
+  onToggleBellMuted?: () => void;
   onToggleFullscreen: () => void;
   onExitDisplay: () => void;
   onStopAudio: () => void;
   onTriggerQuick: (request: PlaybackRequest) => void;
 }
 
-function getPipelineSteps(stage: PlaybackStage, languageMode: LanguageMode) {
+function getPipelineSteps(
+  stage: PlaybackStage,
+  languageMode: LanguageMode,
+  bellSoundMuted: boolean
+) {
   const order: PlaybackStage[] = [
     'opening_chime',
     'pause_after_opening',
@@ -79,10 +87,10 @@ function getPipelineSteps(stage: PlaybackStage, languageMode: LanguageMode) {
     {
       id: 'opening',
       number: '1',
-      label: 'Bel Pembuka',
+      label: bellSoundMuted ? 'Bel Pembuka (Nonaktif)' : 'Bel Pembuka',
       active: stage === 'opening_chime' || stage === 'pause_after_opening',
       completed: currentIdx > 1,
-      disabled: false,
+      disabled: bellSoundMuted,
     },
     {
       id: 'id',
@@ -103,10 +111,10 @@ function getPipelineSteps(stage: PlaybackStage, languageMode: LanguageMode) {
     {
       id: 'closing',
       number: '4',
-      label: 'Bel Penutup',
+      label: bellSoundMuted ? 'Bel Penutup (Nonaktif)' : 'Bel Penutup',
       active: stage === 'closing_chime',
       completed: false,
-      disabled: false,
+      disabled: bellSoundMuted,
     },
   ];
 }
@@ -140,6 +148,7 @@ export function BelDisplayView({
   todayItems,
   activeProfile,
   masterEnabled,
+  bellSoundMuted = false,
   backgroundKeepaliveActive,
   isOnline,
   isFullscreen,
@@ -148,13 +157,18 @@ export function BelDisplayView({
   languageMode,
   voiceCharacter,
   onToggleMaster,
+  onToggleBellMuted,
   onToggleFullscreen,
   onExitDisplay,
   onStopAudio,
   onTriggerQuick,
 }: BelDisplayViewProps) {
   const isPlaying = playbackStage !== 'idle';
-  const pipelineSteps = getPipelineSteps(playbackStage, languageMode);
+  const pipelineSteps = getPipelineSteps(
+    playbackStage,
+    languageMode,
+    bellSoundMuted
+  );
   const profileMeta = SCHEDULE_PROFILE_META[activeProfile];
   const charMeta = VOICE_CHARACTER_META[voiceCharacter];
 
@@ -233,7 +247,33 @@ export function BelDisplayView({
         </div>
 
         {/* Zone 3: Primary Controls */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          {onToggleBellMuted && (
+            <button
+              type="button"
+              data-testid="display-mute-bell-btn"
+              aria-pressed={bellSoundMuted}
+              onClick={onToggleBellMuted}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                bellSoundMuted
+                  ? 'bg-amber-600 text-white hover:bg-amber-500'
+                  : 'border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              {bellSoundMuted ? (
+                <>
+                  <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  Suara Bel Nonaktif
+                </>
+              ) : (
+                <>
+                  <VolumeX className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                  Nonaktifkan Suara Bel
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             role="switch"

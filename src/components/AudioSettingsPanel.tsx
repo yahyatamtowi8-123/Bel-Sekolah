@@ -1,15 +1,19 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import {
   Activity,
+  BellOff,
+  BellRing,
   Languages,
   Music,
   Play,
   Radio,
+  RefreshCw,
   Sliders,
   Sparkles,
   Trash2,
   Upload,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type {
   AudioSettings,
@@ -20,6 +24,7 @@ import type {
   VoiceCharacterPresetId,
   VoiceGenderPreference,
 } from '../types/bell';
+import { audioEngine } from '../utils/audioEngine';
 import {
   CHIME_PRESET_LABELS,
   SPEECH_ENERGY_META,
@@ -91,23 +96,30 @@ export function AudioSettingsPanel({
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const loadVoices = useCallback(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return;
+    }
+    const list = window.speechSynthesis.getVoices();
+    setVoices(list);
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return;
     }
-    const loadVoices = () => {
-      const list = window.speechSynthesis.getVoices();
-      setVoices(list);
-    };
     loadVoices();
     window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
     return () => {
       window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
     };
-  }, []);
+  }, [loadVoices]);
 
   const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id'));
+  const nonIdVoices = voices.filter((v) => !v.lang.toLowerCase().startsWith('id'));
   const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+  const nonEnVoices = voices.filter((v) => !v.lang.toLowerCase().startsWith('en'));
+  const bellMuted = Boolean(settings.bellSoundMuted);
 
   const handleAudioUpload = (
     target: 'opening' | 'closing',
@@ -186,33 +198,92 @@ export function AudioSettingsPanel({
   return (
     <div className="space-y-6">
       {/* Header Card */}
-      <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
             Pengaturan Audio, Variasi Bel & Karakter Suara
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Pilih dari 14 variasi nada bel, atur karakter & tekanan suara yang lebih energik, serta pastikan penjadwalan latar belakang tetap aktif.
+            Pilih dari 14 variasi nada bel, pilih voice langsung dari perangkat Anda, atau nonaktifkan suara bel jika hanya ingin pengumuman suara.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const charMeta = VOICE_CHARACTER_META[activeCharacter];
-            onTestFullSequence({
-              title: `Tes Audio · ${charMeta.label}`,
-              source: 'preview',
-              textId: charMeta.sampleId,
-              textEn: charMeta.sampleEn,
-            });
-          }}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 dark:bg-sky-500 dark:text-slate-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-          Tes Karakter & Bel Lengkap
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            data-testid="toggle-mute-bell-btn"
+            aria-pressed={bellMuted}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                bellSoundMuted: !bellMuted,
+              })
+            }
+            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              bellMuted
+                ? 'bg-amber-600 text-white hover:bg-amber-700'
+                : 'border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            {bellMuted ? (
+              <>
+                <BellOff className="h-4 w-4" aria-hidden="true" />
+                Suara Bel Nonaktif (Aktifkan)
+              </>
+            ) : (
+              <>
+                <VolumeX className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                Nonaktifkan Suara Bel
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const charMeta = VOICE_CHARACTER_META[activeCharacter];
+              onTestFullSequence({
+                title: `Tes Audio · ${charMeta.label}`,
+                source: 'preview',
+                textId: charMeta.sampleId,
+                textEn: charMeta.sampleEn,
+              });
+            }}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 dark:bg-sky-500 dark:text-slate-950 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+            Tes Karakter & Bel Lengkap
+          </button>
+        </div>
       </div>
+
+      {bellMuted && (
+        <div
+          role="status"
+          data-testid="bell-muted-banner"
+          className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
+            <BellOff className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+            <span>
+              <strong>Suara Bel Sedang Dinonaktifkan:</strong> Nada bel pembuka, penutup, dan pra-bel tidak akan berbunyi. Pengumuman suara (TTS) dan jadwal tetap berjalan normal.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                bellSoundMuted: false,
+              })
+            }
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+          >
+            <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+            Aktifkan Suara Bel
+          </button>
+        </div>
+      )}
 
       {uploadError && (
         <div
@@ -563,14 +634,18 @@ export function AudioSettingsPanel({
         </div>
 
         {/* Bell Volume */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center justify-between text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-sm font-semibold text-slate-800 dark:text-slate-200">
             <label htmlFor="bell-volume-range" className="flex items-center gap-2">
-              <Volume2 className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-              Volume Nada Bel
+              {bellMuted ? (
+                <VolumeX className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              )}
+              Volume Nada Bel {bellMuted ? '(Nonaktif)' : ''}
             </label>
             <span className="font-mono tabular-nums text-blue-700 dark:text-sky-400">
-              {Math.round(settings.bellVolume * 100)}%
+              {bellMuted ? '0% (Mati)' : `${Math.round(settings.bellVolume * 100)}%`}
             </span>
           </div>
           <input
@@ -579,6 +654,7 @@ export function AudioSettingsPanel({
             min={0}
             max={1}
             step={0.05}
+            disabled={bellMuted}
             value={settings.bellVolume}
             onChange={(e) =>
               onUpdateSettings({
@@ -586,7 +662,7 @@ export function AudioSettingsPanel({
                 bellVolume: Number(e.target.value),
               })
             }
-            className="w-full accent-blue-700 dark:accent-sky-400"
+            className="w-full accent-blue-700 dark:accent-sky-400 disabled:opacity-45"
           />
         </div>
       </section>
@@ -599,16 +675,28 @@ export function AudioSettingsPanel({
         aria-label="Pengaturan Suara TTS dan Mode Bahasa"
         className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-5"
       >
-        <div className="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <Languages className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Penyetelan Voice Browser & Parameter Akustik
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Sesuaikan urutan bahasa, jenis voice perangkat (pria/wanita), kecepatan bicara, tinggi nada, dan volume.
-            </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5">
+            <Languages className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Penyetelan Voice Perangkat & Parameter Akustik
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pilih voice bawaan perangkat Anda ({voices.length} voice terdeteksi), atur preferensi pria/wanita, kecepatan, dan tinggi nada.
+              </p>
+            </div>
           </div>
+
+          <button
+            type="button"
+            data-testid="refresh-device-voices-btn"
+            onClick={loadVoices}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Muat Ulang Voice Perangkat
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -665,28 +753,59 @@ export function AudioSettingsPanel({
               htmlFor="voice-id-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
             >
-              Voice Spesifik Bahasa Indonesia (id-ID)
+              Voice Perangkat — Bahasa Indonesia (id-ID)
             </label>
-            <select
-              id="voice-id-select"
-              value={settings.preferredVoiceIdUri}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  preferredVoiceIdUri: e.target.value,
-                })
-              }
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
-            >
-              <option value="">
-                Otomatis ({idVoices.length} voice id-ID terdeteksi)
-              </option>
-              {idVoices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} ({v.lang})
+            <div className="flex items-center gap-2">
+              <select
+                id="voice-id-select"
+                data-testid="voice-id-select"
+                value={settings.preferredVoiceIdUri}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    preferredVoiceIdUri: e.target.value,
+                  })
+                }
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="">
+                  Otomatis ({idVoices.length} voice id-ID · total {voices.length} perangkat)
                 </option>
-              ))}
-            </select>
+                {idVoices.length > 0 && (
+                  <optgroup label="Bahasa Indonesia (id-ID)">
+                    {idVoices.map((v) => (
+                      <option key={`id-${v.voiceURI}`} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {nonIdVoices.length > 0 && (
+                  <optgroup label="Semua Voice Perangkat Lainnya">
+                    {nonIdVoices.map((v) => (
+                      <option key={`all-id-${v.voiceURI}`} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                data-testid="test-voice-id-btn"
+                onClick={() =>
+                  void audioEngine.speakVoicePreview(
+                    settings.preferredVoiceIdUri,
+                    'id-ID',
+                    settings
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Tes Voice
+              </button>
+            </div>
           </div>
 
           <div>
@@ -694,28 +813,59 @@ export function AudioSettingsPanel({
               htmlFor="voice-en-select"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
             >
-              Voice Spesifik Bahasa Inggris (en-US / en-GB)
+              Voice Perangkat — Bahasa Inggris (en-US / en-GB)
             </label>
-            <select
-              id="voice-en-select"
-              value={settings.preferredVoiceEnUri}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  preferredVoiceEnUri: e.target.value,
-                })
-              }
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
-            >
-              <option value="">
-                Otomatis ({enVoices.length} voice en terdeteksi)
-              </option>
-              {enVoices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} ({v.lang})
+            <div className="flex items-center gap-2">
+              <select
+                id="voice-en-select"
+                data-testid="voice-en-select"
+                value={settings.preferredVoiceEnUri}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    preferredVoiceEnUri: e.target.value,
+                  })
+                }
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="">
+                  Otomatis ({enVoices.length} voice en · total {voices.length} perangkat)
                 </option>
-              ))}
-            </select>
+                {enVoices.length > 0 && (
+                  <optgroup label="English (en-US / en-GB)">
+                    {enVoices.map((v) => (
+                      <option key={`en-${v.voiceURI}`} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {nonEnVoices.length > 0 && (
+                  <optgroup label="Semua Voice Perangkat Lainnya">
+                    {nonEnVoices.map((v) => (
+                      <option key={`all-en-${v.voiceURI}`} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                data-testid="test-voice-en-btn"
+                onClick={() =>
+                  void audioEngine.speakVoicePreview(
+                    settings.preferredVoiceEnUri,
+                    'en-US',
+                    settings
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Tes Voice
+              </button>
+            </div>
           </div>
         </div>
 

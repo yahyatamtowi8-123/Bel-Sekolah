@@ -6,6 +6,7 @@ import { audioEngine } from '../utils/audioEngine';
 interface OpeningSplashProps {
   identity: SchoolIdentity;
   audioSettings: AudioSettings;
+  masterLogoDataUrl?: string | null;
   showAuthorCredit?: boolean;
   onFinish: (audioActivated: boolean) => void;
 }
@@ -13,6 +14,7 @@ interface OpeningSplashProps {
 export function OpeningSplash({
   identity,
   audioSettings,
+  masterLogoDataUrl,
   showAuthorCredit = true,
   onFinish,
 }: OpeningSplashProps) {
@@ -21,6 +23,8 @@ export function OpeningSplash({
   const [closing, setClosing] = useState(false);
   const finishedRef = useRef(false);
   const chimePlayedRef = useRef(false);
+
+  const displayLogo = identity.logoDataUrl || masterLogoDataUrl || null;
 
   const finishSplash = (audioActivated: boolean) => {
     if (finishedRef.current) return;
@@ -38,12 +42,14 @@ export function OpeningSplash({
         const ok = await audioEngine.unlock();
         if (ok && !chimePlayedRef.current) {
           chimePlayedRef.current = true;
-          setChimeStarted(true);
-          void audioEngine.playChimePreview(
-            audioSettings.openingChime,
-            audioSettings.customOpeningAudioDataUrl,
-            audioSettings.bellVolume
-          );
+          if (!audioSettings.bellSoundMuted) {
+            setChimeStarted(true);
+            void audioEngine.playChimePreview(
+              audioSettings.openingChime,
+              audioSettings.customOpeningAudioDataUrl,
+              audioSettings.bellVolume
+            );
+          }
         }
       } catch {
         // Browser may require gesture before WebAudio resumes
@@ -95,12 +101,14 @@ export function OpeningSplash({
     const ok = await audioEngine.unlock();
     if (ok && !chimePlayedRef.current) {
       chimePlayedRef.current = true;
-      setChimeStarted(true);
-      void audioEngine.playChimePreview(
-        audioSettings.openingChime,
-        audioSettings.customOpeningAudioDataUrl,
-        audioSettings.bellVolume
-      );
+      if (!audioSettings.bellSoundMuted) {
+        setChimeStarted(true);
+        void audioEngine.playChimePreview(
+          audioSettings.openingChime,
+          audioSettings.customOpeningAudioDataUrl,
+          audioSettings.bellVolume
+        );
+      }
     }
     finishSplash(ok);
   };
@@ -128,9 +136,9 @@ export function OpeningSplash({
             aria-hidden="true"
           />
           <div className="relative h-20 w-20 rounded-2xl border border-sky-400/40 bg-slate-900/90 shadow-xl flex items-center justify-center overflow-hidden">
-            {identity.logoDataUrl ? (
+            {displayLogo ? (
               <img
-                src={identity.logoDataUrl}
+                src={displayLogo}
                 alt={`Logo ${identity.name}`}
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-contain p-2"

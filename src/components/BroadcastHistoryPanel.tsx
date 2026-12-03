@@ -1,4 +1,6 @@
+import { useMemo, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   History,
   Monitor,
@@ -6,7 +8,11 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import type { BroadcastLogEntry } from '../types/bell';
+import type {
+  BroadcastLogEntry,
+  SchoolActivityAction,
+  SchoolActivityEntry,
+} from '../types/bell';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type HistorySubView = 'log_siaran' | 'offline_wakelock';
@@ -15,7 +21,9 @@ interface BroadcastHistoryPanelProps {
   activeSubMenu: HistorySubView;
   isMasterAdmin: boolean;
   logs: BroadcastLogEntry[];
+  activities: SchoolActivityEntry[];
   onClearLogs: () => void;
+  onClearActivities?: () => void;
   isOnline: boolean;
   swReady: boolean;
   wakeLockSupported: boolean;
@@ -32,11 +40,39 @@ const SOURCE_LABELS: Record<BroadcastLogEntry['source'], string> = {
   pre_bell: 'Pengingat Pra-Bel',
 };
 
+const ACTIVITY_LABELS: Record<SchoolActivityAction, string> = {
+  login: 'Login Akun',
+  logout: 'Logout Akun',
+  broadcast: 'Siaran Bel',
+  manual_bell: 'Bel Manual',
+  live_paging: 'Siaran Langsung',
+  schedule_edit: 'Edit Jadwal',
+  audio_settings: 'Pengaturan Audio',
+  identity_update: 'Update Identitas',
+  backup_json: 'Cadangan JSON',
+  reset: 'Reset Jadwal',
+};
+
+const ACTIVITY_COLORS: Record<SchoolActivityAction, string> = {
+  login: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60',
+  logout: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+  broadcast: 'text-blue-700 dark:text-sky-300 bg-blue-50 dark:bg-sky-950/50 border-blue-200 dark:border-sky-800/60',
+  manual_bell: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60',
+  live_paging: 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800/60',
+  schedule_edit: 'text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border-cyan-200 dark:border-cyan-800/60',
+  audio_settings: 'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 border-violet-200 dark:border-violet-800/60',
+  identity_update: 'text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60',
+  backup_json: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+  reset: 'text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800/60',
+};
+
 export function BroadcastHistoryPanel({
   activeSubMenu,
   isMasterAdmin,
   logs,
+  activities,
   onClearLogs,
+  onClearActivities,
   isOnline,
   swReady,
   wakeLockSupported,
@@ -44,10 +80,29 @@ export function BroadcastHistoryPanel({
   backgroundKeepaliveActive,
   onToggleWakeLock,
 }: BroadcastHistoryPanelProps) {
+  const [selectedSchoolFilter, setSelectedSchoolFilter] = useState<string>('all');
+
   const effectiveSubMenu: HistorySubView =
     !isMasterAdmin && activeSubMenu === 'offline_wakelock'
       ? 'log_siaran'
       : activeSubMenu;
+
+  const schoolOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const act of activities) {
+      if (act.schoolId && act.schoolName) {
+        map.set(act.schoolId, act.schoolName);
+      }
+    }
+    return Array.from(map.entries());
+  }, [activities]);
+
+  const filteredActivities = useMemo(() => {
+    if (!isMasterAdmin || selectedSchoolFilter === 'all') {
+      return activities;
+    }
+    return activities.filter((a) => a.schoolId === selectedSchoolFilter);
+  }, [activities, isMasterAdmin, selectedSchoolFilter]);
 
   return (
     <div className="space-y-5">
@@ -151,98 +206,222 @@ export function BroadcastHistoryPanel({
       )}
 
       {effectiveSubMenu === 'log_siaran' && (
-        <section
-          aria-label="Riwayat Siaran Bel Sekolah"
-          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
-        >
-          <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <History className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Riwayat Siaran & Log Bel Harian
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Mencatat setiap bel otomatis, pengingat pra-bel, dan pengumuman manual yang diputar.
-                </p>
+        <>
+          {/* School Admin Activity Log */}
+          <section
+            aria-label="Aktivitas Admin Sekolah"
+            data-testid="school-activities-section"
+            className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Activity className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    {isMasterAdmin
+                      ? 'Aktivitas Setiap Admin Sekolah'
+                      : 'Aktivitas Admin Sekolah Anda'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isMasterAdmin
+                      ? 'Pantau kegiatan login, edit jadwal, pengaturan audio, dan siaran yang dilakukan setiap admin sekolah.'
+                      : 'Catatan aktivitas pengelolaan jadwal, pengaturan audio, dan siaran pada akun sekolah Anda.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {isMasterAdmin && schoolOptions.length > 0 && (
+                  <select
+                    aria-label="Filter aktivitas per sekolah"
+                    data-testid="activity-school-filter"
+                    value={selectedSchoolFilter}
+                    onChange={(e) => setSelectedSchoolFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="all">Semua Sekolah ({activities.length})</option>
+                    {schoolOptions.map(([id, name]) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {activities.length > 0 && onClearActivities && (
+                  <button
+                    type="button"
+                    onClick={onClearActivities}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Bersihkan Aktivitas
+                  </button>
+                )}
               </div>
             </div>
 
-            {logs.length > 0 && (
-              <button
-                type="button"
-                onClick={onClearLogs}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Bersihkan Riwayat
-              </button>
-            )}
-          </div>
-
-          {logs.length === 0 ? (
-            <div className="p-10 text-center">
-              <History
-                className="h-8 w-8 text-slate-300 dark:text-slate-700 mx-auto"
-                aria-hidden="true"
-              />
-              <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-                Belum ada riwayat siaran tercatat
-              </h3>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Riwayat akan terisi otomatis saat bel jadwal berbunyi atau saat Anda menekan tombol tes/manual.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-3 px-4">Waktu</th>
-                    <th className="py-3 px-4">Judul / Sesi</th>
-                    <th className="py-3 px-4">Sumber Pemicu</th>
-                    <th className="py-3 px-4">Mode Bahasa</th>
-                    <th className="py-3 px-4 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                  {logs.map((entry) => (
-                    <tr
-                      key={entry.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                        {entry.timeLabel}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">
-                        {entry.title}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {SOURCE_LABELS[entry.source]}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {entry.languageMode === 'bilingual'
-                          ? 'Dwibahasa (ID → EN)'
-                          : entry.languageMode === 'id_only'
-                          ? 'Indonesia Saja'
-                          : 'Inggris Saja'}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-xs font-semibold text-right whitespace-nowrap ${
-                          entry.status === 'Selesai'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {entry.status}
-                      </td>
+            {filteredActivities.length === 0 ? (
+              <div className="p-8 text-center">
+                <Activity
+                  className="h-7 w-7 text-slate-300 dark:text-slate-700 mx-auto"
+                  aria-hidden="true"
+                />
+                <p className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  Belum ada aktivitas admin sekolah tercatat
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Aktivitas otomatis tercatat saat admin sekolah melakukan login, mengedit jadwal, mengubah audio, atau memutar siaran.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      <th className="py-3 px-4">Waktu</th>
+                      <th className="py-3 px-4">Sekolah / Username</th>
+                      <th className="py-3 px-4">Jenis Kegiatan</th>
+                      <th className="py-3 px-4">Detail Aktivitas</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                    {filteredActivities.map((act) => (
+                      <tr
+                        key={act.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {act.timeLabel}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            {act.schoolName}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            @{act.username}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                              ACTIVITY_COLORS[act.actionType] ?? ACTIVITY_COLORS.broadcast
+                            }`}
+                          >
+                            {ACTIVITY_LABELS[act.actionType] ?? act.actionType}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700 dark:text-slate-300">
+                          {act.description}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Daily Bell Broadcast Log */}
+          <section
+            aria-label="Riwayat Siaran Bel Sekolah"
+            className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <History className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Riwayat Siaran & Log Bel Harian
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Mencatat setiap bel otomatis, pengingat pra-bel, dan pengumuman manual yang diputar.
+                  </p>
+                </div>
+              </div>
+
+              {logs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearLogs}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Bersihkan Riwayat
+                </button>
+              )}
             </div>
-          )}
-        </section>
+
+            {logs.length === 0 ? (
+              <div className="p-10 text-center">
+                <History
+                  className="h-8 w-8 text-slate-300 dark:text-slate-700 mx-auto"
+                  aria-hidden="true"
+                />
+                <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
+                  Belum ada riwayat siaran tercatat
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Riwayat akan terisi otomatis saat bel jadwal berbunyi atau saat Anda menekan tombol tes/manual.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      <th className="py-3 px-4">Waktu</th>
+                      {isMasterAdmin && <th className="py-3 px-4">Sekolah</th>}
+                      <th className="py-3 px-4">Judul / Sesi</th>
+                      <th className="py-3 px-4">Sumber Pemicu</th>
+                      <th className="py-3 px-4">Mode Bahasa</th>
+                      <th className="py-3 px-4 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                    {logs.map((entry) => (
+                      <tr
+                        key={entry.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {entry.timeLabel}
+                        </td>
+                        {isMasterAdmin && (
+                          <td className="py-3 px-4 text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {entry.schoolName || '-'}
+                          </td>
+                        )}
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">
+                          {entry.title}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {SOURCE_LABELS[entry.source]}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {entry.languageMode === 'bilingual'
+                            ? 'Dwibahasa (ID → EN)'
+                            : entry.languageMode === 'id_only'
+                            ? 'Indonesia Saja'
+                            : 'Inggris Saja'}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-xs font-semibold text-right whitespace-nowrap ${
+                            entry.status === 'Selesai'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {entry.status}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </div>
   );

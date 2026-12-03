@@ -137,6 +137,36 @@ export interface CustomAnnouncementPreset {
   createdAt: string;
 }
 
+export type SchoolActivityAction =
+  | 'login'
+  | 'logout'
+  | 'broadcast'
+  | 'manual_bell'
+  | 'live_paging'
+  | 'schedule_edit'
+  | 'audio_settings'
+  | 'identity_update'
+  | 'backup_json'
+  | 'reset';
+
+export interface SchoolActivityEntry {
+  id: string;
+  timestamp: string;
+  timeLabel: string;
+  schoolId: string;
+  schoolName: string;
+  username: string;
+  actionType: SchoolActivityAction;
+  description: string;
+}
+
+export interface GlobalAppSettings {
+  showAuthorCredit: boolean;
+  masterLogoDataUrl: string | null;
+  appsScriptUrl: string;
+  spreadsheetUrl: string;
+}
+
 export interface BroadcastLogEntry {
   id: string;
   timestamp: string; // ISO string
@@ -145,6 +175,9 @@ export interface BroadcastLogEntry {
   source: 'schedule' | 'preview' | 'manual' | 'paging' | 'pre_bell';
   languageMode: LanguageMode;
   status: 'Selesai' | 'Dihentikan';
+  schoolId?: string;
+  schoolName?: string;
+  username?: string;
 }
 
 export interface AudioSettings {
@@ -155,6 +188,7 @@ export interface AudioSettings {
   customClosingAudioDataUrl: string | null;
   customClosingAudioName: string | null;
   bellVolume: number; // 0 to 1
+  bellSoundMuted?: boolean;
   speechVolume: number; // 0 to 1
   speechRate: number; // 0.6 to 1.4
   speechPitch: number; // 0.7 to 1.35

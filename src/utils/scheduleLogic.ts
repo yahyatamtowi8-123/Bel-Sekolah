@@ -360,6 +360,7 @@ export function buildPlaybackSteps(
   settings: AudioSettings
 ): PlaybackStep[] {
   const steps: PlaybackStep[] = [];
+  const bellMuted = Boolean(settings.bellSoundMuted);
 
   const openingPreset =
     request.openingChimeOverride ??
@@ -369,12 +370,14 @@ export function buildPlaybackSteps(
     request.closingChimeOverride ??
     resolveChimeForBellTone(request.bellTone, settings.closingChime, true);
 
-  steps.push({
-    stage: 'opening_chime',
-    chimePreset: openingPreset,
-    customDataUrl:
-      openingPreset === 'custom' ? settings.customOpeningAudioDataUrl : null,
-  });
+  if (!bellMuted) {
+    steps.push({
+      stage: 'opening_chime',
+      chimePreset: openingPreset,
+      customDataUrl:
+        openingPreset === 'custom' ? settings.customOpeningAudioDataUrl : null,
+    });
+  }
 
   const hasId =
     (settings.languageMode === 'bilingual' ||
@@ -386,7 +389,7 @@ export function buildPlaybackSteps(
       settings.languageMode === 'en_only') &&
     request.textEn.trim().length > 0;
 
-  if (hasId || hasEn) {
+  if (!bellMuted && (hasId || hasEn)) {
     steps.push({
       stage: 'pause_after_opening',
       durationMs: Math.max(0, settings.gapAfterOpeningMs),
@@ -416,19 +419,21 @@ export function buildPlaybackSteps(
     });
   }
 
-  if (hasId || hasEn) {
+  if (!bellMuted && (hasId || hasEn)) {
     steps.push({
       stage: 'pause_before_closing',
       durationMs: Math.max(0, settings.gapBeforeClosingMs),
     });
   }
 
-  steps.push({
-    stage: 'closing_chime',
-    chimePreset: closingPreset,
-    customDataUrl:
-      closingPreset === 'custom' ? settings.customClosingAudioDataUrl : null,
-  });
+  if (!bellMuted) {
+    steps.push({
+      stage: 'closing_chime',
+      chimePreset: closingPreset,
+      customDataUrl:
+        closingPreset === 'custom' ? settings.customClosingAudioDataUrl : null,
+    });
+  }
 
   return steps;
 }

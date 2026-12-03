@@ -286,3 +286,26 @@ test('manual quick trigger playback strictly uses configured opening and closing
   assert.equal(lastStep.customDataUrl, 'data:audio/mp3;base64,MOCKDATA');
 });
 
+test('buildPlaybackSteps skips bell chimes when bellSoundMuted is true', () => {
+  const mutedSettings: AudioSettings = {
+    ...baseSettings,
+    bellSoundMuted: true,
+    languageMode: 'bilingual',
+  };
+
+  const steps = buildPlaybackSteps(
+    {
+      title: 'Pengumuman Tanpa Suara Bel',
+      source: 'schedule',
+      textId: 'Perhatian, jam pelajaran dimulai.',
+      textEn: 'Attention please, the lesson begins.',
+    },
+    mutedSettings
+  );
+
+  assert.deepEqual(
+    steps.map((s) => s.stage),
+    ['speech_id', 'pause_between_languages', 'speech_en']
+  );
+});
+

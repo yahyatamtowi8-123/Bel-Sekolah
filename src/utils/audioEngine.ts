@@ -299,6 +299,37 @@ class SchoolAudioEngine {
     }
   }
 
+  public async speakVoicePreview(
+    voiceUri: string,
+    lang: 'id-ID' | 'en-US',
+    settings: AudioSettings
+  ): Promise<void> {
+    this.stop();
+    const runId = ++this.activePlaybackId;
+    if (!this.isUnlocked) {
+      await this.unlock();
+    }
+    this.currentStage = lang === 'id-ID' ? 'speech_id' : 'speech_en';
+    const sampleText =
+      lang === 'id-ID'
+        ? 'Perhatian, ini adalah uji coba suara pengumuman sekolah.'
+        : 'Attention please, this is a school announcement voice test.';
+    try {
+      const overrideSettings: AudioSettings = {
+        ...settings,
+        preferredVoiceIdUri:
+          lang === 'id-ID' ? voiceUri : settings.preferredVoiceIdUri,
+        preferredVoiceEnUri:
+          lang === 'en-US' ? voiceUri : settings.preferredVoiceEnUri,
+      };
+      await this.speakText(sampleText, lang, overrideSettings, runId);
+    } finally {
+      if (this.activePlaybackId === runId) {
+        this.currentStage = 'idle';
+      }
+    }
+  }
+
   public async playSequence(
     request: PlaybackRequest,
     settings: AudioSettings,
@@ -836,7 +867,7 @@ export function selectBestVoice(
     v.lang.toLowerCase().startsWith(langPrefix)
   );
   if (!candidates.length) {
-    return null;
+    return voices[0] ?? null;
   }
 
   const localeSorted =

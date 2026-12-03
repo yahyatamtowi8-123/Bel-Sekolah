@@ -13,6 +13,7 @@ import type {
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
+  SchoolActivityEntry,
   SchoolIdentity,
   SyncConfig,
   WeeklySchedule,
@@ -34,6 +35,8 @@ const STORAGE_KEYS = {
   SCHOOL_ACCOUNTS: 'bel_sekolah_accounts_v1',
   APPEARANCE: 'bel_sekolah_appearance_v1',
   GLOBAL_AUTHOR_CREDIT: 'bel_sekolah_global_author_credit_v1',
+  GLOBAL_MASTER_LOGO: 'bel_sekolah_global_master_logo_v1',
+  SCHOOL_ACTIVITIES: 'bel_sekolah_activities_v1',
 };
 
 function scopedKey(baseKey: string, scopeKey?: string): string {
@@ -106,6 +109,49 @@ export function loadGlobalAuthorCredit(): boolean {
 export function saveGlobalAuthorCredit(visible: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEYS.GLOBAL_AUTHOR_CREDIT, String(visible));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadGlobalMasterLogo(): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.GLOBAL_MASTER_LOGO);
+    return raw && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGlobalMasterLogo(logoDataUrl: string | null): void {
+  try {
+    if (!logoDataUrl) {
+      localStorage.removeItem(STORAGE_KEYS.GLOBAL_MASTER_LOGO);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.GLOBAL_MASTER_LOGO, logoDataUrl);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSchoolActivities(): SchoolActivityEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SCHOOL_ACTIVITIES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SchoolActivityEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSchoolActivities(entries: SchoolActivityEntry[]): void {
+  try {
+    localStorage.setItem(
+      STORAGE_KEYS.SCHOOL_ACTIVITIES,
+      JSON.stringify(entries.slice(0, 150))
+    );
   } catch {
     // ignore
   }
@@ -391,22 +437,46 @@ export function saveBroadcastLog(
   }
 }
 
+function getViteEnvString(key: string): string {
+  try {
+    const meta = import.meta as unknown as {
+      env?: Record<string, string | undefined>;
+    };
+    const val = meta?.env?.[key];
+    return typeof val === 'string' ? val.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 const DEFAULT_SYNC_CONFIG: SyncConfig = {
-  appsScriptUrl: '',
-  spreadsheetUrl: '',
+  appsScriptUrl: getViteEnvString('VITE_DEFAULT_APPS_SCRIPT_URL'),
+  spreadsheetUrl: getViteEnvString('VITE_DEFAULT_SPREADSHEET_URL'),
   autoSyncEnabled: true,
 };
 
 export function loadSyncConfig(): SyncConfig {
+  const envScriptUrl = getViteEnvString('VITE_DEFAULT_APPS_SCRIPT_URL');
+  const envSheetUrl = getViteEnvString('VITE_DEFAULT_SPREADSHEET_URL');
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SYNC_CONFIG);
-    if (!raw) return DEFAULT_SYNC_CONFIG;
+    if (!raw) {
+      return {
+        appsScriptUrl: envScriptUrl,
+        spreadsheetUrl: envSheetUrl,
+        autoSyncEnabled: true,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<SyncConfig>;
     return {
       appsScriptUrl:
-        typeof parsed.appsScriptUrl === 'string' ? parsed.appsScriptUrl : '',
+        typeof parsed.appsScriptUrl === 'string' && parsed.appsScriptUrl.trim()
+          ? parsed.appsScriptUrl
+          : envScriptUrl,
       spreadsheetUrl:
-        typeof parsed.spreadsheetUrl === 'string' ? parsed.spreadsheetUrl : '',
+        typeof parsed.spreadsheetUrl === 'string' && parsed.spreadsheetUrl.trim()
+          ? parsed.spreadsheetUrl
+          : envSheetUrl,
       autoSyncEnabled:
         typeof parsed.autoSyncEnabled === 'boolean'
           ? parsed.autoSyncEnabled

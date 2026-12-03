@@ -56,32 +56,113 @@
 
 @keyframes gentleDrift {
   0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  33% {
+    transform: translate3d(24px, -16px, 0) scale(1.06) rotate(3deg);
+  }
+  66% {
+    transform: translate3d(-14px, 14px, 0) scale(0.97) rotate(-2deg);
+  }
+}
+
+@keyframes auroraCounterDrift {
+  0%, 100% {
     transform: translate3d(0, 0, 0) scale(1);
   }
   50% {
-    transform: translate3d(16px, -12px, 0) scale(1.04);
+    transform: translate3d(-28px, 18px, 0) scale(1.08);
   }
 }
 
 @keyframes pulseRingSlow {
   0% {
-    transform: scale(0.92);
-    opacity: 0.45;
+    transform: scale(0.88);
+    opacity: 0.5;
   }
   70% {
-    transform: scale(1.12);
-    opacity: 0.08;
+    transform: scale(1.16);
+    opacity: 0.1;
   }
   100% {
-    transform: scale(1.16);
+    transform: scale(1.22);
     opacity: 0;
   }
 }
 
+@keyframes harmonicSpinSlow {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes constellationDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(0, -14px, 0);
+    opacity: 0.85;
+  }
+}
+
+@keyframes gridPanSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-18px, 14px, 0);
+  }
+}
+
 .animate-gentle-drift {
-  animation: gentleDrift 18s ease-in-out infinite;
+  animation: gentleDrift 20s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-aurora-counter {
+  animation: auroraCounterDrift 24s ease-in-out infinite;
+  will-change: transform;
 }
 
 .animate-pulse-ring-slow {
-  animation: pulseRingSlow 4.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: pulseRingSlow 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
 }
+
+.animate-harmonic-spin {
+  animation: harmonicSpinSlow 42s linear infinite;
+  will-change: transform;
+}
+
+.animate-harmonic-spin-reverse {
+  animation: harmonicSpinSlow 58s linear infinite reverse;
+  will-change: transform;
+}
+
+.animate-constellation {
+  animation: constellationDrift 6.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-grid-pan {
+  animation: gridPanSlow 26s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-gentle-drift,
+  .animate-aurora-counter,
+  .animate-pulse-ring-slow,
+  .animate-harmonic-spin,
+  .animate-harmonic-spin-reverse,
+  .animate-constellation,
+  .animate-grid-pan {
+    animation: none !important;
+  }
+}
+

@@ -31,8 +31,10 @@ import type {
   AudioSettings,
   BroadcastLogEntry,
   CustomAnnouncementPreset,
+  GlobalAppSettings,
   ProfileSchedulesMap,
   ScheduleProfileId,
+  SchoolActivityEntry,
   SchoolIdentity,
   SyncConfig,
   WeeklySchedule,
@@ -164,6 +166,7 @@ export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
       ? clampString(settings.customClosingAudioName, 160)
       : null,
     bellVolume: Math.max(0, Math.min(1, Number(settings.bellVolume) || 0)),
+    bellSoundMuted: Boolean(settings.bellSoundMuted),
     speechVolume: Math.max(0, Math.min(1, Number(settings.speechVolume) || 0)),
     speechRate: Math.max(0.5, Math.min(1.6, Number(settings.speechRate) || 1)),
     speechPitch: Math.max(0.5, Math.min(1.6, Number(settings.speechPitch) || 1)),
@@ -569,14 +572,23 @@ export async function deleteSchoolAccountFromFirestore(
   }
 }
 
-export async function pushGlobalAuthorCreditToFirestore(
-  showAuthorCredit: boolean,
+export async function pushGlobalSettingsToFirestore(
+  settings: GlobalAppSettings,
   updatedByEmail: string
 ): Promise<void> {
   const path = 'appSettings/global';
+  const safeLogo =
+    settings.masterLogoDataUrl &&
+    settings.masterLogoDataUrl.length <= 180000
+      ? settings.masterLogoDataUrl
+      : null;
+
   try {
     await setDoc(doc(db, 'appSettings', 'global'), {
-      showAuthorCredit: Boolean(showAuthorCredit),
+      showAuthorCredit: Boolean(settings.showAuthorCredit),
+      masterLogoDataUrl: safeLogo,
+      appsScriptUrl: clampString(settings.appsScriptUrl.trim(), 400),
+      spreadsheetUrl: clampString(settings.spreadsheetUrl.trim(), 400),
       updatedBy: clampString(updatedByEmail || 'master_admin', 160),
       updatedAt: serverTimestamp(),
     });
@@ -585,20 +597,118 @@ export async function pushGlobalAuthorCreditToFirestore(
   }
 }
 
-export function subscribeGlobalAuthorCredit(
-  onChange: (showAuthorCredit: boolean) => void
+export async function fetchGlobalSettingsFromFirestore(): Promise<
+  Partial<GlobalAppSettings> | null
+> {
+  try {
+    const snap = await getDoc(doc(db, 'appSettings', 'global'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      showAuthorCredit:
+        typeof d.showAuthorCredit === 'boolean'
+          ? d.showAuthorCredit
+          : undefined,
+      masterLogoDataUrl:
+        typeof d.masterLogoDataUrl === 'string'
+          ? d.masterLogoDataUrl
+          : d.masterLogoDataUrl === null
+          ? null
+          : undefined,
+      appsScriptUrl:
+        typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
+      spreadsheetUrl:
+        typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeGlobalSettings(
+  onChange: (remote: Partial<GlobalAppSettings>) => void
 ): Unsubscribe {
   return onSnapshot(
     doc(db, 'appSettings', 'global'),
     (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
-      if (typeof d.showAuthorCredit === 'boolean') {
-        onChange(d.showAuthorCredit);
-      }
+      onChange({
+        showAuthorCredit:
+          typeof d.showAuthorCredit === 'boolean'
+            ? d.showAuthorCredit
+            : undefined,
+        masterLogoDataUrl:
+          typeof d.masterLogoDataUrl === 'string'
+            ? d.masterLogoDataUrl
+            : d.masterLogoDataUrl === null
+            ? null
+            : undefined,
+        appsScriptUrl:
+          typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
+        spreadsheetUrl:
+          typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
+      });
     },
     () => {
-      // Ignore quietly if user is not logged into Firebase
+      // Ignore quietly when offline
     }
   );
+}
+
+export async function pushSchoolActivityToFirestore(
+  entry: SchoolActivityEntry
+): Promise<void> {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `schoolActivities/${safeId}`;
+  try {
+    await setDoc(doc(db, 'schoolActivities', safeId), {
+      id: safeId,
+      schoolId: clampString(entry.schoolId, 128) || 'unknown',
+      schoolName: clampString(entry.schoolName, 140) || 'Sekolah',
+      username: clampString(entry.username, 60) || 'admin',
+      actionType: entry.actionType,
+      description: clampString(entry.description, 500) || '-',
+      timeLabel: clampString(entry.timeLabel, 12) || '00:00:00',
+      timestamp: clampString(entry.timestamp, 40) || new Date().toISOString(),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadSchoolActivitiesFromFirestore(): Promise<
+  SchoolActivityEntry[]
+> {
+  const path = 'schoolActivities';
+  try {
+    const snaps = await getDocs(collection(db, 'schoolActivities'));
+    const list: SchoolActivityEntry[] = [];
+    snaps.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (
+        typeof d.schoolName === 'string' &&
+        typeof d.username === 'string' &&
+        typeof d.description === 'string'
+      ) {
+        list.push({
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          schoolId: typeof d.schoolId === 'string' ? d.schoolId : '',
+          schoolName: d.schoolName,
+          username: d.username,
+          actionType: d.actionType ?? 'broadcast',
+          description: d.description,
+          timeLabel: typeof d.timeLabel === 'string' ? d.timeLabel : '00:00:00',
+          timestamp:
+            typeof d.timestamp === 'string'
+              ? d.timestamp
+              : toIsoStringSafe(d.createdAt, new Date().toISOString()),
+        });
+      }
+    });
+    return list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }

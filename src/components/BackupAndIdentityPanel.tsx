@@ -85,34 +85,83 @@ export function BackupAndIdentityPanel({
   } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const compressImageToDataUrl = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+      reader.onload = () => {
+        const raw = typeof reader.result === 'string' ? reader.result : '';
+        if (!raw) {
+          reject(new Error('File gambar kosong.'));
+          return;
+        }
+        // Small SVG/images under 90KB can be stored directly
+        if (raw.length <= 90_000 && !raw.startsWith('data:image/bmp')) {
+          resolve(raw);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 256;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+          const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(raw);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          let out = canvas.toDataURL('image/png');
+          if (out.length > 140_000) {
+            out = canvas.toDataURL('image/webp', 0.84);
+          }
+          if (out.length > 140_000) {
+            out = canvas.toDataURL('image/jpeg', 0.8);
+          }
+          resolve(out);
+        };
+        img.onerror = () => resolve(raw);
+        img.src = raw;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     setFeedback(null);
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 1024 * 1024) {
+    if (file.size > 3 * 1024 * 1024) {
       setFeedback({
         type: 'error',
-        message: 'Ukuran logo maksimal 1 MB.',
+        message: 'Ukuran logo maksimal 3 MB.',
       });
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : null;
-      if (result) {
-        onUpdateIdentity({
-          ...identity,
-          logoDataUrl: result,
-        });
-        setFeedback({
-          type: 'success',
-          message: 'Logo sekolah berhasil diperbarui.',
-        });
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      onUpdateIdentity({
+        ...identity,
+        logoDataUrl: compressed,
+      });
+      setFeedback({
+        type: 'success',
+        message: isMasterAdmin
+          ? 'Logo aplikasi berhasil diperbarui dan otomatis diterapkan pada halaman Login & pembuka.'
+          : 'Logo sekolah berhasil diperbarui.',
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Gagal memproses file logo yang dipilih.',
+      });
+    }
   };
 
   const handleExportJson = () => {
@@ -245,10 +294,14 @@ export function BackupAndIdentityPanel({
               <Building2 className="h-5 w-5 text-blue-700 dark:text-sky-400" aria-hidden="true" />
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Identitas & Logo Sekolah
+                  {isMasterAdmin
+                    ? 'Identitas & Logo Utama Aplikasi'
+                    : 'Identitas & Logo Sekolah'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Ubah nama sekolah, subjudul, dan unggah logo sekolah yang tampil di dashboard.
+                  {isMasterAdmin
+                    ? 'Logo yang Anda unggah di sini otomatis menggantikan ikon bel di halaman Login dan Layar Pembuka pada semua perangkat.'
+                    : 'Ubah nama sekolah, subjudul, dan unggah logo sekolah yang tampil di dashboard.'}
                 </p>
               </div>
             </div>
@@ -261,7 +314,7 @@ export function BackupAndIdentityPanel({
                 htmlFor="school-name-input"
                 className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
               >
-                Nama Sekolah
+                {isMasterAdmin ? 'Nama Utama Aplikasi / Instansi' : 'Nama Sekolah'}
               </label>
               <input
                 id="school-name-input"
@@ -318,8 +371,9 @@ export function BackupAndIdentityPanel({
             <div className="flex flex-wrap items-center gap-2.5">
               <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Unggah Logo Sekolah
+                {isMasterAdmin ? 'Unggah Logo Aplikasi' : 'Unggah Logo Sekolah'}
                 <input
+                  data-testid="upload-logo-input"
                   type="file"
                   accept="image/*"
                   onChange={handleLogoUpload}
