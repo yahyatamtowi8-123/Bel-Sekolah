@@ -76,6 +76,8 @@ service cloud.firestore {
           'customPreBellNotes',
           'bellVolume',
           'bellSoundMuted',
+          'voiceAnnouncementMuted',
+          'bellChimeScope',
           'speechVolume',
           'speechRate',
           'speechPitch',
@@ -106,6 +108,8 @@ service cloud.firestore {
         (!('customClosingNotes' in cfg) || (cfg.customClosingNotes is list && cfg.customClosingNotes.size() <= 16 && (cfg.customClosingNotes.size() == 0 || cfg.customClosingNotes[0] is map))) &&
         (!('customPreBellNotes' in cfg) || (cfg.customPreBellNotes is list && cfg.customPreBellNotes.size() <= 16 && (cfg.customPreBellNotes.size() == 0 || cfg.customPreBellNotes[0] is map))) &&
         (!('bellSoundMuted' in cfg) || cfg.bellSoundMuted is bool) &&
+        (!('voiceAnnouncementMuted' in cfg) || cfg.voiceAnnouncementMuted is bool) &&
+        (!('bellChimeScope' in cfg) || cfg.bellChimeScope in ['opening_and_closing', 'opening_only']) &&
         (!('preferredVoiceIdUri' in cfg) || (cfg.preferredVoiceIdUri is string && cfg.preferredVoiceIdUri.size() <= 200)) &&
         (!('preferredVoiceEnUri' in cfg) || (cfg.preferredVoiceEnUri is string && cfg.preferredVoiceEnUri.size() <= 200)) &&
         cfg.bellVolume is number && cfg.bellVolume >= 0 && cfg.bellVolume <= 1 &&
@@ -301,7 +305,7 @@ service cloud.firestore {
         (!('proActivatedAt' in data) || data.proActivatedAt == null || (data.proActivatedAt is string && data.proActivatedAt.size() <= 60)) &&
         (!('proExpiresAt' in data) || data.proExpiresAt == null || (data.proExpiresAt is string && data.proExpiresAt.size() <= 60)) &&
         (!('proRequestedAt' in data) || data.proRequestedAt == null || (data.proRequestedAt is string && data.proRequestedAt.size() <= 60)) &&
-        (!('proPaymentMethod' in data) || data.proPaymentMethod == null || (data.proPaymentMethod is string && data.proPaymentMethod.size() <= 32)) &&
+        (!('proPaymentMethod' in data) || data.proPaymentMethod == null || (data.proPaymentMethod is string && data.proPaymentMethod.size() <= 48)) &&
         (!('proPaymentNote' in data) || data.proPaymentNote == null || (data.proPaymentNote is string && data.proPaymentNote.size() <= 240)) &&
         (!('proPaymentProofDataUrl' in data) || data.proPaymentProofDataUrl == null || (data.proPaymentProofDataUrl is string && data.proPaymentProofDataUrl.size() <= 450000)) &&
         (!('proPaymentProofName' in data) || data.proPaymentProofName == null || (data.proPaymentProofName is string && data.proPaymentProofName.size() <= 160)) &&
@@ -349,6 +353,22 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidProBillingSettings(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll(['monthlyPrice', 'priceLabel', 'methods']) &&
+        cfg.keys().hasOnly(['monthlyPrice', 'priceLabel', 'methods']) &&
+        cfg.monthlyPrice is int && cfg.monthlyPrice >= 0 && cfg.monthlyPrice <= 100000000 &&
+        cfg.priceLabel is string && cfg.priceLabel.size() >= 1 && cfg.priceLabel.size() <= 80 &&
+        cfg.methods is list &&
+        cfg.methods.size() >= 1 &&
+        cfg.methods.size() <= 12 &&
+        cfg.methods[0] is map &&
+        cfg.methods[0].keys().hasAll(['id', 'title', 'enabled']) &&
+        cfg.methods[0].id is string && cfg.methods[0].id.size() >= 1 && cfg.methods[0].id.size() <= 48 &&
+        cfg.methods[0].title is string && cfg.methods[0].title.size() >= 1 && cfg.methods[0].title.size() <= 80 &&
+        cfg.methods[0].enabled is bool;
+    }
+
     function isValidAppGlobalSettings(data) {
       return data.keys().hasAll(['showAuthorCredit', 'updatedBy', 'updatedAt']) &&
         data.keys().hasOnly([
@@ -359,6 +379,7 @@ service cloud.firestore {
           'openingSoundName',
           'appsScriptUrl',
           'spreadsheetUrl',
+          'proBillingSettings',
           'updatedBy',
           'updatedAt'
         ]) &&
@@ -369,6 +390,7 @@ service cloud.firestore {
         (!('openingSoundName' in data) || data.openingSoundName == null || (data.openingSoundName is string && data.openingSoundName.size() <= 160)) &&
         (!('appsScriptUrl' in data) || (data.appsScriptUrl is string && data.appsScriptUrl.size() <= 400)) &&
         (!('spreadsheetUrl' in data) || (data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 400)) &&
+        (!('proBillingSettings' in data) || data.proBillingSettings == null || isValidProBillingSettings(data.proBillingSettings)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
@@ -425,6 +447,89 @@ service cloud.firestore {
     function ownsParentSchool(schoolUid) {
       return exists(/databases/$(database)/documents/schools/$(schoolUid)) &&
         get(/databases/$(database)/documents/schools/$(schoolUid)).data.ownerUid == request.auth.uid;
+    }
+
+    function ownsSupportThreadSchool(threadId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/schoolAccounts/$(threadId)) &&
+        get(/databases/$(database)/documents/schoolAccounts/$(threadId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidSupportThread(data, threadId) {
+      return data.keys().hasAll([
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastMessageAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastMessageAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.schoolId is string && data.schoolId == threadId &&
+        isValidId(data.schoolId) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 140 &&
+        data.schoolUsername is string && data.schoolUsername.size() >= 1 && data.schoolUsername.size() <= 60 &&
+        data.lastMessageText is string && data.lastMessageText.size() >= 1 && data.lastMessageText.size() <= 240 &&
+        data.lastSenderRole in ['master_admin', 'school_admin'] &&
+        data.lastMessageAt is string && data.lastMessageAt.size() >= 10 && data.lastMessageAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, threadId, messageId) {
+      return data.keys().hasAll([
+          'id',
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'senderRole',
+          'senderName',
+          'category',
+          'text',
+          'readByMaster',
+          'readBySchool',
+          'createdAtIso',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'senderRole',
+          'senderName',
+          'category',
+          'text',
+          'readByMaster',
+          'readBySchool',
+          'createdAtIso',
+          'createdAt'
+        ]) &&
+        data.id is string && data.id == messageId &&
+        isValidId(data.id) &&
+        data.schoolId is string && data.schoolId == threadId &&
+        isValidId(data.schoolId) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 140 &&
+        data.schoolUsername is string && data.schoolUsername.size() >= 1 && data.schoolUsername.size() <= 60 &&
+        data.senderRole in ['master_admin', 'school_admin'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 140 &&
+        data.category in ['umum', 'kendala', 'akun', 'pro', 'masukan'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.readByMaster is bool &&
+        data.readBySchool is bool &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40 &&
+        data.createdAt is timestamp;
     }
 
     match /schools/{schoolUid} {
@@ -639,6 +744,63 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isValidId(activityId) && isAdmin();
+    }
+
+    match /supportThreads/{threadId} {
+      allow get: if isValidId(threadId) && (isAdmin() || ownsSupportThreadSchool(threadId));
+      allow list: if isAdmin();
+
+      allow create: if isValidId(threadId) &&
+        isVerified() &&
+        isValidSupportThread(incoming(), threadId) &&
+        (isAdmin() || ownsSupportThreadSchool(threadId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(threadId) &&
+        isVerified() &&
+        isValidSupportThread(incoming(), threadId) &&
+        (isAdmin() || ownsSupportThreadSchool(threadId)) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'schoolName',
+          'schoolUsername',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastMessageAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(threadId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(threadId) && (isAdmin() || ownsSupportThreadSchool(threadId));
+
+        allow create: if isValidId(threadId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          isValidSupportMessage(incoming(), threadId, messageId) &&
+          (isAdmin() || ownsSupportThreadSchool(threadId)) &&
+          existsAfter(/databases/$(database)/documents/supportThreads/$(threadId)) &&
+          incoming().createdAt == request.time;
+
+        allow update: if isValidId(threadId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          isValidSupportMessage(incoming(), threadId, messageId) &&
+          (isAdmin() || ownsSupportThreadSchool(threadId)) &&
+          incoming().id == existing().id &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'readByMaster',
+            'readBySchool'
+          ]);
+
+        allow delete: if isValidId(threadId) && isValidId(messageId) && isAdmin();
+      }
     }
   }
 }

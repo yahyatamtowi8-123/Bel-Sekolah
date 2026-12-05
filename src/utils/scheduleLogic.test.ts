@@ -486,3 +486,88 @@ test('resolvePreBellSoundConfig and formatPreBellAnnouncement respect custom sou
   assert.equal(preSteps.some((s) => s.stage === 'closing_chime'), false);
 });
 
+test('buildPlaybackSteps supports voiceAnnouncementMuted (bell only), both muted, and bellChimeScope opening_only', () => {
+  // 1. Bell Only (voiceAnnouncementMuted: true, bellSoundMuted: false)
+  const bellOnlySteps = buildPlaybackSteps(
+    {
+      title: 'Hanya Suara Bel',
+      source: 'schedule',
+      textId: 'Perhatian, jam pelajaran dimulai.',
+      textEn: 'Attention please, lesson starts.',
+    },
+    {
+      ...baseSettings,
+      bellSoundMuted: false,
+      voiceAnnouncementMuted: true,
+      bellChimeScope: 'opening_and_closing',
+    }
+  );
+  assert.deepEqual(
+    bellOnlySteps.map((s) => s.stage),
+    ['opening_chime', 'closing_chime']
+  );
+
+  // 2. Opening Only (bellChimeScope: 'opening_only')
+  const openingOnlySteps = buildPlaybackSteps(
+    {
+      title: 'Pembuka Saja + Suara Karakter',
+      source: 'schedule',
+      textId: 'Perhatian, jam pelajaran dimulai.',
+      textEn: 'Attention please, lesson starts.',
+    },
+    {
+      ...baseSettings,
+      bellSoundMuted: false,
+      voiceAnnouncementMuted: false,
+      bellChimeScope: 'opening_only',
+    }
+  );
+  assert.deepEqual(
+    openingOnlySteps.map((s) => s.stage),
+    [
+      'opening_chime',
+      'pause_after_opening',
+      'speech_id',
+      'pause_between_languages',
+      'speech_en',
+    ]
+  );
+
+  // 3. Bell Only + Opening Only -> Only opening_chime
+  const openingChimeOnlySteps = buildPlaybackSteps(
+    {
+      title: 'Bel Pembuka Saja Tanpa Suara',
+      source: 'schedule',
+      textId: 'Perhatian.',
+      textEn: 'Attention.',
+    },
+    {
+      ...baseSettings,
+      bellSoundMuted: false,
+      voiceAnnouncementMuted: true,
+      bellChimeScope: 'opening_only',
+    }
+  );
+  assert.deepEqual(
+    openingChimeOnlySteps.map((s) => s.stage),
+    ['opening_chime']
+  );
+
+  // 4. Both Bell & Voice muted -> empty step list
+  const silentSteps = buildPlaybackSteps(
+    {
+      title: 'Senyap Total',
+      source: 'schedule',
+      textId: 'Perhatian.',
+      textEn: 'Attention.',
+    },
+    {
+      ...baseSettings,
+      bellSoundMuted: true,
+      voiceAnnouncementMuted: true,
+    }
+  );
+  assert.deepEqual(silentSteps, []);
+});
+
+

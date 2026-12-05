@@ -441,6 +441,11 @@ export function buildPlaybackSteps(
 ): PlaybackStep[] {
   const steps: PlaybackStep[] = [];
   const bellMuted = Boolean(settings.bellSoundMuted);
+  const voiceMuted = Boolean(settings.voiceAnnouncementMuted);
+  const chimeScope =
+    settings.bellChimeScope === 'opening_only'
+      ? 'opening_only'
+      : 'opening_and_closing';
 
   const openingPreset =
     request.openingChimeOverride ??
@@ -471,11 +476,13 @@ export function buildPlaybackSteps(
   }
 
   const hasId =
+    !voiceMuted &&
     (settings.languageMode === 'bilingual' ||
       settings.languageMode === 'id_only') &&
     request.textId.trim().length > 0;
 
   const hasEn =
+    !voiceMuted &&
     (settings.languageMode === 'bilingual' ||
       settings.languageMode === 'en_only') &&
     request.textEn.trim().length > 0;
@@ -510,14 +517,17 @@ export function buildPlaybackSteps(
     });
   }
 
-  if (!bellMuted && !request.skipClosingChime && (hasId || hasEn)) {
+  const includeClosingChime =
+    !bellMuted && !request.skipClosingChime && chimeScope !== 'opening_only';
+
+  if (includeClosingChime && (hasId || hasEn)) {
     steps.push({
       stage: 'pause_before_closing',
       durationMs: Math.max(0, settings.gapBeforeClosingMs),
     });
   }
 
-  if (!bellMuted && !request.skipClosingChime) {
+  if (includeClosingChime) {
     steps.push({
       stage: 'closing_chime',
       chimePreset: closingPreset,

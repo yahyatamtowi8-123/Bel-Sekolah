@@ -78,7 +78,26 @@ export type SchoolApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export type ProSubscriptionStatus = 'none' | 'pending' | 'active' | 'expired';
 
-export type ProPaymentMethodId = 'bank_transfer' | 'ewallet' | 'qris';
+export type ProPaymentMethodId = 'bank_transfer' | 'ewallet' | 'qris' | string;
+
+export interface ProPaymentMethodConfig {
+  id: ProPaymentMethodId;
+  title: string;
+  provider: string;
+  accountNumber: string;
+  accountName: string;
+  notes: string;
+  enabled: boolean;
+  qrisImageDataUrl?: string | null;
+}
+
+export interface ProBillingSettings {
+  monthlyPrice: number;
+  priceLabel: string;
+  methods: ProPaymentMethodConfig[];
+}
+
+export type BellChimeScope = 'opening_and_closing' | 'opening_only';
 
 export interface SchoolAccount {
   id: string;
@@ -216,6 +235,44 @@ export interface GlobalAppSettings {
   openingSoundPreset?: ChimePresetId;
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
+  proBillingSettings?: ProBillingSettings;
+}
+
+export type SupportChatCategory =
+  | 'umum'
+  | 'kendala'
+  | 'akun'
+  | 'pro'
+  | 'masukan';
+
+export interface SupportChatMessage {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  schoolUsername: string;
+  senderRole: UserRole;
+  senderName: string;
+  category: SupportChatCategory;
+  text: string;
+  createdAt: string;
+  readByMaster: boolean;
+  readBySchool: boolean;
+}
+
+export interface SupportChatThreadSummary {
+  schoolId: string;
+  schoolName: string;
+  schoolUsername: string;
+  schoolStatus?: SchoolApprovalStatus;
+  proStatus?: ProSubscriptionStatus;
+  npsn?: string;
+  email?: string;
+  phone?: string;
+  messages: SupportChatMessage[];
+  lastMessage: SupportChatMessage | null;
+  unreadForMaster: number;
+  unreadForSchool: number;
+  lastActivityAt: string;
 }
 
 export interface BroadcastLogEntry {
@@ -243,6 +300,8 @@ export interface AudioSettings {
   customPreBellNotes?: CustomBellNote[];
   bellVolume: number; // 0 to 1
   bellSoundMuted?: boolean;
+  voiceAnnouncementMuted?: boolean;
+  bellChimeScope?: BellChimeScope;
   speechVolume: number; // 0 to 1
   speechRate: number; // 0.6 to 1.4
   speechPitch: number; // 0.7 to 1.35

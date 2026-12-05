@@ -34,7 +34,7 @@
         },
         "audioSettings": {
           "type": "object",
-          "description": "Serialized audio chime (including customOpeningNotes, customClosingNotes, and customPreBellNotes up to 16 notes each), customizable Advance Ping settings (preBellChime, preBellVolume, preBellMinutesBefore up to 30, optional voice reminder), TTS voice character, volume, pause, and keepalive configuration."
+          "description": "Serialized audio chime (including customOpeningNotes, customClosingNotes, customPreBellNotes up to 16 notes each, and bellChimeScope opening_and_closing or opening_only), bellSoundMuted and voiceAnnouncementMuted output controls, customizable Advance Ping settings (preBellChime, preBellVolume, preBellMinutesBefore up to 30, optional voice reminder), TTS voice character, volume, pause, and keepalive configuration."
         },
         "appsScriptUrl": {
           "type": "string",
@@ -215,7 +215,7 @@
         "proActivatedAt": { "type": "string", "maxLength": 60 },
         "proExpiresAt": { "type": "string", "maxLength": 60 },
         "proRequestedAt": { "type": "string", "maxLength": 60 },
-        "proPaymentMethod": { "type": "string", "maxLength": 32 },
+        "proPaymentMethod": { "type": "string", "maxLength": 48 },
         "proPaymentNote": { "type": "string", "maxLength": 240 },
         "proPaymentProofDataUrl": { "type": "string", "maxLength": 450000 },
         "proPaymentProofName": { "type": "string", "maxLength": 160 },
@@ -240,7 +240,7 @@
     },
     "AppGlobalSettings": {
       "title": "AppGlobalSettings",
-      "description": "Non-PII global application branding logo, global opening sound, author credit switch, and shared Apps Script sync URLs managed by Master Admin.",
+      "description": "Non-PII global application branding logo, global opening sound, author credit switch, Pro billing price/methods configuration, and shared Apps Script sync URLs managed by Master Admin.",
       "type": "object",
       "properties": {
         "showAuthorCredit": { "type": "boolean" },
@@ -250,6 +250,10 @@
         "openingSoundName": { "type": "string", "maxLength": 160 },
         "appsScriptUrl": { "type": "string", "maxLength": 400 },
         "spreadsheetUrl": { "type": "string", "maxLength": 400 },
+        "proBillingSettings": {
+          "type": "object",
+          "description": "Monthly Pro subscription price, formatted priceLabel, and up to 12 payment method configs managed by Master Admin."
+        },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -303,6 +307,64 @@
         "timestamp",
         "createdAt"
       ]
+    },
+    "SupportThread": {
+      "title": "SupportThread",
+      "description": "Realtime support chat thread metadata between a School Admin and Master Admin.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "schoolUsername": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "lastMessageText": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "lastSenderRole": { "type": "string", "enum": ["master_admin", "school_admin"] },
+        "lastMessageAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "schoolId",
+        "schoolName",
+        "schoolUsername",
+        "lastMessageText",
+        "lastSenderRole",
+        "lastMessageAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Realtime chat message exchanged inside a school support thread between School Admin and Master Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "schoolUsername": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderRole": { "type": "string", "enum": ["master_admin", "school_admin"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["umum", "kendala", "akun", "pro", "masukan"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "readByMaster": { "type": "boolean" },
+        "readBySchool": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "schoolId",
+        "schoolName",
+        "schoolUsername",
+        "senderRole",
+        "senderName",
+        "category",
+        "text",
+        "readByMaster",
+        "readBySchool",
+        "createdAtIso",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -337,6 +399,14 @@
     "/schoolActivities/{activityId}": {
       "schema": { "$ref": "#/entities/SchoolActivity" },
       "description": "Cross-school admin activity audit log synchronized by Master Admin."
+    },
+    "/supportThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/SupportThread" },
+      "description": "Realtime customer report and support chat threads keyed by schoolId."
+    },
+    "/supportThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Realtime support chat messages inside a school support thread."
     }
   }
 }

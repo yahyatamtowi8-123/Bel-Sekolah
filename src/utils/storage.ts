@@ -11,6 +11,7 @@ import type {
   BroadcastLogEntry,
   ChimePresetId,
   CustomAnnouncementPreset,
+  ProBillingSettings,
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
@@ -20,6 +21,15 @@ import type {
   WeeklySchedule,
 } from '../types/bell';
 import { DEFAULT_APPEARANCE_SETTINGS } from './appearanceMeta';
+import {
+  DEFAULT_PRO_BILLING_SETTINGS,
+  normalizeProBillingSettings,
+} from './proTierLogic';
+import { mergeSupportMessages } from './supportChatLogic';
+import type { SupportChatMessage } from '../types/bell';
+
+export const SCHOOL_ACCOUNTS_STORAGE_KEY = 'bel_sekolah_accounts_v1';
+export const SUPPORT_MESSAGES_STORAGE_KEY = 'bel_sekolah_support_messages_v1';
 
 const STORAGE_KEYS = {
   SCHEDULES: 'bel_sekolah_schedules_v1',
@@ -33,12 +43,14 @@ const STORAGE_KEYS = {
   SYNC_CONFIG: 'bel_sekolah_sync_config_v1',
   PENDING_APPS_SCRIPT: 'bel_sekolah_pending_apps_script_v1',
   AUTH_SESSION: 'bel_sekolah_auth_session_v1',
-  SCHOOL_ACCOUNTS: 'bel_sekolah_accounts_v1',
+  SCHOOL_ACCOUNTS: SCHOOL_ACCOUNTS_STORAGE_KEY,
   APPEARANCE: 'bel_sekolah_appearance_v1',
   GLOBAL_AUTHOR_CREDIT: 'bel_sekolah_global_author_credit_v1',
   GLOBAL_MASTER_LOGO: 'bel_sekolah_global_master_logo_v1',
   GLOBAL_OPENING_SOUND: 'bel_sekolah_global_opening_sound_v1',
+  GLOBAL_PRO_BILLING: 'bel_sekolah_global_pro_billing_v1',
   SCHOOL_ACTIVITIES: 'bel_sekolah_activities_v1',
+  SUPPORT_MESSAGES: SUPPORT_MESSAGES_STORAGE_KEY,
 };
 
 function scopedKey(baseKey: string, scopeKey?: string): string {
@@ -163,6 +175,33 @@ export function loadGlobalOpeningSound(): GlobalOpeningSoundConfig {
 export function saveGlobalOpeningSound(config: GlobalOpeningSoundConfig): void {
   try {
     localStorage.setItem(STORAGE_KEYS.GLOBAL_OPENING_SOUND, JSON.stringify(config));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadGlobalProBillingSettings(): ProBillingSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.GLOBAL_PRO_BILLING);
+    if (!raw) {
+      return normalizeProBillingSettings(DEFAULT_PRO_BILLING_SETTINGS);
+    }
+    const parsed = JSON.parse(raw) as Partial<ProBillingSettings>;
+    return normalizeProBillingSettings(parsed);
+  } catch {
+    return normalizeProBillingSettings(DEFAULT_PRO_BILLING_SETTINGS);
+  }
+}
+
+export function saveGlobalProBillingSettings(
+  settings: ProBillingSettings
+): void {
+  try {
+    const normalized = normalizeProBillingSettings(settings);
+    localStorage.setItem(
+      STORAGE_KEYS.GLOBAL_PRO_BILLING,
+      JSON.stringify(normalized)
+    );
   } catch {
     // ignore
   }
@@ -543,6 +582,31 @@ export function savePendingAppsScriptPayload(jsonPayload: string | null): void {
     } else {
       localStorage.setItem(STORAGE_KEYS.PENDING_APPS_SCRIPT, jsonPayload);
     }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSupportMessages(): SupportChatMessage[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SUPPORT_MESSAGES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? mergeSupportMessages([], parsed as SupportChatMessage[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSupportMessages(messages: SupportChatMessage[]): void {
+  try {
+    const normalized = mergeSupportMessages([], messages);
+    localStorage.setItem(
+      STORAGE_KEYS.SUPPORT_MESSAGES,
+      JSON.stringify(normalized)
+    );
   } catch {
     // ignore
   }

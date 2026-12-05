@@ -3,13 +3,20 @@ import type {
   AppThemeId,
   AppearanceSettings,
   AudioSettings,
+  ProBillingSettings,
+  ProPaymentMethodConfig,
   ProPaymentMethodId,
   ProSubscriptionStatus,
   ScheduleProfileId,
   SchoolAccount,
+  SchoolIdentity,
   SpeechEnergyLevel,
   VoiceCharacterPresetId,
 } from '../types/bell';
+
+export const DEFAULT_BELL_LOGO_URL = '/default-bell-logo.svg';
+export const DEFAULT_PRO_MONTHLY_PRICE = 75_000;
+export const MAX_PRO_MONTHLY_PRICE = 100_000_000;
 
 export const PRO_MAX_PROOF_BYTES = 300 * 1024; // 300 KB (307,200 bytes)
 
@@ -21,26 +28,30 @@ export const ALLOWED_PROOF_MIMES = [
 
 export type AllowedProofMime = (typeof ALLOWED_PROOF_MIMES)[number];
 
-export interface ProPaymentMethodOption {
-  id: ProPaymentMethodId;
-  title: string;
-  accountName: string;
-  accountNumber: string;
-  provider: string;
-  priceLabel: string;
-  notes: string;
+export interface ProPaymentMethodOption extends ProPaymentMethodConfig {}
+
+export function formatRupiahPrice(amount: number): string {
+  const safe = Number.isFinite(amount)
+    ? Math.max(0, Math.min(MAX_PRO_MONTHLY_PRICE, Math.round(amount)))
+    : DEFAULT_PRO_MONTHLY_PRICE;
+  return `Rp ${safe.toLocaleString('id-ID')}`;
 }
 
-export const PRO_PAYMENT_METHODS: ProPaymentMethodOption[] = [
+export function formatProPriceLabel(amount: number): string {
+  return `${formatRupiahPrice(amount)} / Bulan`;
+}
+
+export const PRO_PAYMENT_METHODS: ProPaymentMethodConfig[] = [
   {
     id: 'bank_transfer',
     title: 'Transfer Bank (BRI / BCA)',
     provider: 'Bank BRI — Kode Bank 002',
-    accountNumber: '0123-01-045890-53-1',
+    accountNumber: '0123-0104-5890-531',
     accountName: 'Tamtowi Yahya',
-    priceLabel: 'Rp 75.000 / 1 Bulan',
     notes:
       'Cantumkan Nama Sekolah / NPSN pada berita transfer agar verifikasi Master Admin lebih cepat.',
+    enabled: true,
+    qrisImageDataUrl: null,
   },
   {
     id: 'ewallet',
@@ -48,21 +59,110 @@ export const PRO_PAYMENT_METHODS: ProPaymentMethodOption[] = [
     provider: 'DANA & OVO Sekolah Digital',
     accountNumber: '0852-9100-7744',
     accountName: 'Tamtowi Yahya',
-    priceLabel: 'Rp 75.000 / 1 Bulan',
     notes:
       'Simpan tangkapan layar bukti transaksi berhasil (maks. 300 KB) lalu unggah pada formulir di bawah.',
+    enabled: true,
+    qrisImageDataUrl: null,
   },
   {
     id: 'qris',
     title: 'QRIS / Virtual Account Instansi',
     provider: 'QRIS Nasional — Bel Sekolah Nusantara',
-    accountNumber: 'ID1020394857612 (A.n. Tamtowi Yahya)',
+    accountNumber: 'ID1020394857612',
     accountName: 'Tamtowi Yahya',
-    priceLabel: 'Rp 75.000 / 1 Bulan',
     notes:
       'Mendukung pembayaran melalui seluruh aplikasi m-Banking dan dompet digital berlogo QRIS.',
+    enabled: true,
+    qrisImageDataUrl: null,
   },
 ];
+
+export const DEFAULT_PRO_BILLING_SETTINGS: ProBillingSettings = {
+  monthlyPrice: DEFAULT_PRO_MONTHLY_PRICE,
+  priceLabel: formatProPriceLabel(DEFAULT_PRO_MONTHLY_PRICE),
+  methods: PRO_PAYMENT_METHODS.map((m) => ({ ...m })),
+};
+
+export function normalizeProBillingSettings(
+  raw: Partial<ProBillingSettings> | null | undefined
+): ProBillingSettings {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_PRO_BILLING_SETTINGS,
+      methods: DEFAULT_PRO_BILLING_SETTINGS.methods.map((m) => ({ ...m })),
+    };
+  }
+
+  const parsedPrice =
+    typeof raw.monthlyPrice === 'number' && Number.isFinite(raw.monthlyPrice)
+      ? Math.max(0, Math.min(MAX_PRO_MONTHLY_PRICE, Math.round(raw.monthlyPrice)))
+      : DEFAULT_PRO_MONTHLY_PRICE;
+
+  const customLabel =
+    typeof raw.priceLabel === 'string' && raw.priceLabel.trim().length > 0
+      ? raw.priceLabel.trim().slice(0, 80)
+      : formatProPriceLabel(parsedPrice);
+
+  const rawMethods = Array.isArray(raw.methods) ? raw.methods : [];
+  const sanitizedMethods: ProPaymentMethodConfig[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of rawMethods.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const rawId =
+      typeof item.id === 'string' && item.id.trim().length > 0
+        ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
+        : `method_${sanitizedMethods.length + 1}`;
+    if (seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const title =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim().slice(0, 80)
+        : 'Metode Pembayaran';
+    sanitizedMethods.push({
+      id: rawId,
+      title,
+      provider:
+        typeof item.provider === 'string'
+          ? item.provider.trim().slice(0, 100)
+          : '',
+      accountNumber:
+        typeof item.accountNumber === 'string'
+          ? item.accountNumber.trim().slice(0, 100)
+          : '',
+      accountName:
+        typeof item.accountName === 'string'
+          ? item.accountName.trim().slice(0, 80)
+          : '',
+      notes:
+        typeof item.notes === 'string' ? item.notes.trim().slice(0, 300) : '',
+      enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
+      qrisImageDataUrl:
+        typeof item.qrisImageDataUrl === 'string' &&
+        item.qrisImageDataUrl.length > 0 &&
+        item.qrisImageDataUrl.length <= 180_000
+          ? item.qrisImageDataUrl
+          : null,
+    });
+  }
+
+  return {
+    monthlyPrice: parsedPrice,
+    priceLabel: customLabel,
+    methods:
+      sanitizedMethods.length > 0
+        ? sanitizedMethods
+        : DEFAULT_PRO_BILLING_SETTINGS.methods.map((m) => ({ ...m })),
+  };
+}
+
+export function getEnabledPaymentMethods(
+  settings: ProBillingSettings
+): ProPaymentMethodConfig[] {
+  const normalized = normalizeProBillingSettings(settings);
+  return normalized.methods.filter((m) => m.enabled);
+}
 
 export const PRO_LOCKED_QUICK_TRIGGERS = new Set<string>([
   'manual-rapat',
@@ -449,5 +549,28 @@ export function resolveEffectiveAudioSettings(
     preferredVoiceIdUri: '',
     preBellChime: 'pre_bell_ping',
     preBellSpeakEnabled: false,
+  };
+}
+
+/**
+ * Enforces automatic fallback to the registered school name, default subtitle,
+ * and default Bell/Lonceng emblem logo whenever Mode Reguler or expired Pro is active.
+ */
+export function resolveEffectiveIdentity(
+  identity: SchoolIdentity,
+  isMasterAdmin: boolean,
+  isProActive: boolean,
+  registeredSchoolName?: string
+): SchoolIdentity {
+  if (isMasterAdmin || isProActive) {
+    return {
+      ...identity,
+      logoDataUrl: identity.logoDataUrl || DEFAULT_BELL_LOGO_URL,
+    };
+  }
+  return {
+    name: registeredSchoolName?.trim() || identity.name,
+    subtitle: 'Sistem Audio Sekolah Otomatis',
+    logoDataUrl: DEFAULT_BELL_LOGO_URL,
   };
 }

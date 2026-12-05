@@ -6,6 +6,8 @@ import {
   Crown,
   Languages,
   Lock,
+  Mic,
+  MicOff,
   Music,
   Play,
   Radio,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   AudioSettings,
+  BellChimeScope,
   ChimePresetId,
   CustomBellNote,
   LanguageMode,
@@ -161,6 +164,11 @@ export function AudioSettingsPanel({
     Boolean(settings.preferredVoiceEnUri) &&
     !voices.some((v) => v.voiceURI === settings.preferredVoiceEnUri);
   const bellMuted = Boolean(settings.bellSoundMuted);
+  const voiceMuted = Boolean(settings.voiceAnnouncementMuted);
+  const bellChimeScope: BellChimeScope =
+    settings.bellChimeScope === 'opening_only'
+      ? 'opening_only'
+      : 'opening_and_closing';
 
   const [autoTranslatePreBell, setAutoTranslatePreBell] = useState(true);
 
@@ -273,7 +281,7 @@ export function AudioSettingsPanel({
                 bellSoundMuted: !bellMuted,
               })
             }
-            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               bellMuted
                 ? 'bg-amber-600 text-white hover:bg-amber-700'
                 : 'border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -282,12 +290,41 @@ export function AudioSettingsPanel({
             {bellMuted ? (
               <>
                 <BellOff className="h-4 w-4" aria-hidden="true" />
-                Suara Bel Nonaktif (Aktifkan)
+                Suara Bel Nonaktif
               </>
             ) : (
               <>
                 <VolumeX className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                 Nonaktifkan Suara Bel
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-mute-voice-btn"
+            aria-pressed={voiceMuted}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                voiceAnnouncementMuted: !voiceMuted,
+              })
+            }
+            className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              voiceMuted
+                ? 'bg-amber-600 text-white hover:bg-amber-700'
+                : 'border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            {voiceMuted ? (
+              <>
+                <MicOff className="h-4 w-4" aria-hidden="true" />
+                Suara Karakter Nonaktif
+              </>
+            ) : (
+              <>
+                <Mic className="h-4 w-4 text-blue-700 dark:text-sky-400" aria-hidden="true" />
+                Nonaktifkan Suara Karakter
               </>
             )}
           </button>
@@ -303,13 +340,148 @@ export function AudioSettingsPanel({
                 textEn: charMeta.sampleEn,
               });
             }}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 dark:bg-sky-500 dark:text-slate-950 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 dark:bg-sky-500 dark:text-slate-950 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="h-4 w-4 fill-current" aria-hidden="true" />
             Tes Karakter & Bel Lengkap
           </button>
         </div>
       </div>
+
+      {/* Output Audio Mode & Bell Chime Scope Control Bar */}
+      <section
+        aria-label="Mode Output Audio dan Cakupan Bunyi Bel"
+        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start"
+      >
+        <div className="lg:col-span-7 space-y-2">
+          <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+            Mode Output Audio Siaran (Pilih Yang Aktif)
+          </div>
+          <div
+            data-testid="audio-output-mode-group"
+            role="group"
+            aria-label="Pilih output audio aktif"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+          >
+            <button
+              type="button"
+              data-testid="audio-mode-both"
+              aria-pressed={!bellMuted && !voiceMuted}
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bellSoundMuted: false,
+                  voiceAnnouncementMuted: false,
+                })
+              }
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                !bellMuted && !voiceMuted
+                  ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/50 text-blue-900 dark:text-sky-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="text-xs font-bold">Bel & Suara Karakter</div>
+              <div className="text-[11px] opacity-80">Bunyi lengkap keduanya</div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="audio-mode-bell-only"
+              aria-pressed={!bellMuted && voiceMuted}
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bellSoundMuted: false,
+                  voiceAnnouncementMuted: true,
+                })
+              }
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                !bellMuted && voiceMuted
+                  ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/50 text-blue-900 dark:text-sky-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="text-xs font-bold">Hanya Suara Bel</div>
+              <div className="text-[11px] opacity-80">Tanpa suara pengumuman</div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="audio-mode-voice-only"
+              aria-pressed={bellMuted && !voiceMuted}
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bellSoundMuted: true,
+                  voiceAnnouncementMuted: false,
+                })
+              }
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                bellMuted && !voiceMuted
+                  ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/50 text-blue-900 dark:text-sky-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="text-xs font-bold">Hanya Suara Karakter</div>
+              <div className="text-[11px] opacity-80">Tanpa nada bel</div>
+            </button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 space-y-2 lg:border-l lg:border-slate-200 lg:dark:border-slate-800 lg:pl-4">
+          <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+            Cakupan Bunyi Nada Bel
+          </div>
+          <div
+            data-testid="bell-chime-scope-group"
+            role="group"
+            aria-label="Pilih cakupan nada bel pembuka dan penutup"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+          >
+            <button
+              type="button"
+              data-testid="bell-scope-both"
+              disabled={bellMuted}
+              aria-pressed={bellChimeScope === 'opening_and_closing'}
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bellChimeScope: 'opening_and_closing',
+                })
+              }
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                bellChimeScope === 'opening_and_closing'
+                  ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/50 text-blue-900 dark:text-sky-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="text-xs font-bold">Pembuka & Penutup</div>
+              <div className="text-[11px] opacity-80">Bel bunyi di awal & akhir</div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="bell-scope-opening-only"
+              disabled={bellMuted}
+              aria-pressed={bellChimeScope === 'opening_only'}
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bellChimeScope: 'opening_only',
+                })
+              }
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                bellChimeScope === 'opening_only'
+                  ? 'border-blue-600 dark:border-sky-400 bg-blue-50 dark:bg-sky-950/50 text-blue-900 dark:text-sky-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="text-xs font-bold">Pembuka Saja</div>
+              <div className="text-[11px] opacity-80">Tanpa bel penutup</div>
+            </button>
+          </div>
+        </div>
+      </section>
 
       {bellMuted && (
         <div
@@ -320,7 +492,10 @@ export function AudioSettingsPanel({
           <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
             <BellOff className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
             <span>
-              <strong>Suara Bel Sedang Dinonaktifkan:</strong> Nada bel pembuka, penutup, dan pra-bel tidak akan berbunyi. Pengumuman suara (TTS) dan jadwal tetap berjalan normal.
+              <strong>Suara Bel Sedang Dinonaktifkan:</strong> Nada bel pembuka, penutup, dan pra-bel tidak akan berbunyi.{' '}
+              {voiceMuted
+                ? 'Suara karakter juga sedang dimatikan.'
+                : 'Pengumuman suara karakter (TTS) dan jadwal tetap berjalan normal.'}
             </span>
           </div>
           <button
@@ -335,6 +510,34 @@ export function AudioSettingsPanel({
           >
             <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
             Aktifkan Suara Bel
+          </button>
+        </div>
+      )}
+
+      {voiceMuted && (
+        <div
+          role="status"
+          data-testid="voice-muted-banner"
+          className="rounded-xl border border-sky-300 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/40 px-4 py-3 text-xs sm:text-sm text-sky-900 dark:text-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
+            <MicOff className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+            <span>
+              <strong>Suara Karakter / Pengumuman Dinonaktifkan:</strong> Aplikasi hanya membunyikan nada bel sesuai jadwal tanpa suara pengumuman TTS.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                voiceAnnouncementMuted: false,
+              })
+            }
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+          >
+            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+            Aktifkan Suara Karakter
           </button>
         </div>
       )}
@@ -675,16 +878,37 @@ export function AudioSettingsPanel({
           </div>
 
           {/* Closing Chime */}
-          <div className="space-y-3">
-            <label
-              htmlFor="closing-chime-select"
-              className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
-            >
-              Tahap 4 — Nada Bel Penutup
-            </label>
+          <div
+            className={`space-y-3 transition-opacity ${
+              bellChimeScope === 'opening_only' ? 'opacity-60' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="closing-chime-select"
+                className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+              >
+                Tahap 4 — Nada Bel Penutup
+              </label>
+              {bellChimeScope === 'opening_only' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      bellChimeScope: 'opening_and_closing',
+                    })
+                  }
+                  className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  Nonaktif (Mode Pembuka Saja · Aktifkan)
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <select
                 id="closing-chime-select"
+                disabled={bellChimeScope === 'opening_only'}
                 value={settings.closingChime}
                 onChange={(e) =>
                   onUpdateSettings({
@@ -692,7 +916,7 @@ export function AudioSettingsPanel({
                     closingChime: e.target.value as ChimePresetId,
                   })
                 }
-                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 {CHIME_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
@@ -720,12 +944,19 @@ export function AudioSettingsPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 ${
+                  bellChimeScope === 'opening_only'
+                    ? 'pointer-events-none opacity-55'
+                    : 'cursor-pointer'
+                }`}
+              >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 Unggah MP3 Penutup
                 <input
                   type="file"
                   accept="audio/*"
+                  disabled={bellChimeScope === 'opening_only'}
                   onChange={(e) => handleAudioUpload('closing', e)}
                   className="sr-only"
                 />

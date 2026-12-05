@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Volume2 } from 'lucide-react';
+import { Volume2 } from 'lucide-react';
 import type { AudioSettings, ChimePresetId, SchoolIdentity } from '../types/bell';
 import { audioEngine } from '../utils/audioEngine';
+import { DEFAULT_BELL_LOGO_URL } from '../utils/proTierLogic';
 
 interface OpeningSplashProps {
   identity: SchoolIdentity;
@@ -30,7 +31,11 @@ export function OpeningSplash({
   const finishedRef = useRef(false);
   const chimePlayedRef = useRef(false);
 
-  const displayLogo = identity.logoDataUrl || masterLogoDataUrl || null;
+  const customSchoolLogo =
+    identity.logoDataUrl && identity.logoDataUrl !== DEFAULT_BELL_LOGO_URL
+      ? identity.logoDataUrl
+      : null;
+  const displayLogo = customSchoolLogo || masterLogoDataUrl || DEFAULT_BELL_LOGO_URL;
   const resolvedPreset: ChimePresetId =
     globalOpeningSound?.preset === 'custom' && globalOpeningSound.dataUrl
       ? 'custom'
@@ -158,20 +163,13 @@ export function OpeningSplash({
             aria-hidden="true"
           />
           <div className="relative h-20 w-20 rounded-2xl border border-sky-400/40 bg-slate-900/90 shadow-xl flex items-center justify-center overflow-hidden">
-            {displayLogo ? (
-              <img
-                src={displayLogo}
-                alt={`Logo ${identity.name}`}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-contain p-2"
-              />
-            ) : (
-              <Bell
-                className="h-10 w-10 text-sky-400 animate-bounce"
-                style={{ animationDuration: '1.3s' }}
-                aria-hidden="true"
-              />
-            )}
+            <img
+              src={displayLogo || DEFAULT_BELL_LOGO_URL}
+              alt={`Logo ${identity.name}`}
+              data-testid="splash-brand-logo"
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-contain p-2"
+            />
           </div>
         </div>
 

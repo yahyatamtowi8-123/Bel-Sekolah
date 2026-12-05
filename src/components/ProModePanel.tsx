@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -6,23 +6,40 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Crown,
   Download,
   Eye,
   FileText,
+  ImagePlus,
   Lock,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   ShieldCheck,
+  Trash2,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
-import type { ProPaymentMethodId, SchoolAccount } from '../types/bell';
+import type {
+  ProBillingSettings,
+  ProPaymentMethodConfig,
+  ProPaymentMethodId,
+  SchoolAccount,
+} from '../types/bell';
+import type { ProSubView } from './Sidebar';
 import {
+  DEFAULT_PRO_BILLING_SETTINGS,
+  DEFAULT_PRO_MONTHLY_PRICE,
+  MAX_PRO_MONTHLY_PRICE,
   PRO_FEATURE_CATALOG,
-  PRO_PAYMENT_METHODS,
+  formatProPriceLabel,
+  getEnabledPaymentMethods,
   getRemainingProDays,
+  normalizeProBillingSettings,
   resolveAccountProStatus,
   validatePaymentProofFile,
   type AllowedProofMime,
@@ -30,6 +47,9 @@ import {
 
 interface ProModePanelProps {
   isMasterAdmin: boolean;
+  activeSubMenu?: ProSubView;
+  proBillingSettings: ProBillingSettings;
+  onUpdateProBillingSettings?: (next: ProBillingSettings) => Promise<void> | void;
   currentSchoolAccount: SchoolAccount | null;
   schoolAccounts: SchoolAccount[];
   isSyncing: boolean;
@@ -67,8 +87,58 @@ function formatBytesKb(bytes?: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+async function compressQrisImageToDataUrl(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.length > 0) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal membaca file gambar QRIS.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar QRIS.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (rawDataUrl.length <= 150_000) {
+    return rawDataUrl;
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 480;
+      const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+      const width = Math.max(64, Math.round((img.width || maxDim) * scale));
+      const height = Math.max(64, Math.round((img.height || maxDim) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Browser tidak mendukung kompresi gambar QRIS.'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const out = canvas.toDataURL('image/webp', 0.84);
+      if (out.length > 150_000) {
+        const jpegOut = canvas.toDataURL('image/jpeg', 0.78);
+        resolve(jpegOut);
+      } else {
+        resolve(out);
+      }
+    };
+    img.onerror = () => reject(new Error('Format gambar QRIS tidak dapat dimuat.'));
+    img.src = rawDataUrl;
+  });
+}
+
 export function ProModePanel({
   isMasterAdmin,
+  activeSubMenu = 'verifikasi',
+  proBillingSettings,
+  onUpdateProBillingSettings,
   currentSchoolAccount,
   schoolAccounts,
   isSyncing,
@@ -77,9 +147,19 @@ export function ProModePanel({
   onActivatePro,
   onDeactivatePro,
 }: ProModePanelProps) {
+  const normalizedBilling = useMemo(
+    () => normalizeProBillingSettings(proBillingSettings),
+    [proBillingSettings]
+  );
+  const enabledMethods = useMemo(
+    () => getEnabledPaymentMethods(normalizedBilling),
+    [normalizedBilling]
+  );
+
   // School Admin state
-  const [selectedMethodId, setSelectedMethodId] =
-    useState<ProPaymentMethodId>('bank_transfer');
+  const [selectedMethodId, setSelectedMethodId] = useState<ProPaymentMethodId>(
+    () => enabledMethods[0]?.id || normalizedBilling.methods[0]?.id || 'bank_transfer'
+  );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [paymentNote, setPaymentNote] = useState('');
   const [draftProof, setDraftProof] = useState<{
@@ -92,12 +172,26 @@ export function ProModePanel({
   const [submitFeedback, setSubmitFeedback] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Master Admin state
+  // Master Admin verification state
   const [filter, setFilter] = useState<MasterProFilter>('all');
   const [search, setSearch] = useState('');
   const [previewAccount, setPreviewAccount] = useState<SchoolAccount | null>(null);
   const [processingSchoolId, setProcessingSchoolId] = useState<string | null>(null);
   const [masterFeedback, setMasterFeedback] = useState<string | null>(null);
+
+  // Master Admin billing configuration state
+  const [draftPrice, setDraftPrice] = useState<number>(normalizedBilling.monthlyPrice);
+  const [draftMethods, setDraftMethods] = useState<ProPaymentMethodConfig[]>(() =>
+    normalizedBilling.methods.map((m) => ({ ...m }))
+  );
+  const [savingBilling, setSavingBilling] = useState(false);
+  const [billingSavedMsg, setBillingSavedMsg] = useState<string | null>(null);
+  const [billingError, setBillingError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftPrice(normalizedBilling.monthlyPrice);
+    setDraftMethods(normalizedBilling.methods.map((m) => ({ ...m })));
+  }, [normalizedBilling]);
 
   const nowMs = Date.now();
 
@@ -108,12 +202,12 @@ export function ProModePanel({
     nowMs
   );
 
-  const selectedMethod = useMemo(
-    () =>
-      PRO_PAYMENT_METHODS.find((m) => m.id === selectedMethodId) ??
-      PRO_PAYMENT_METHODS[0],
-    [selectedMethodId]
-  );
+  const selectedMethod = useMemo(() => {
+    if (enabledMethods.length === 0) return null;
+    return (
+      enabledMethods.find((m) => m.id === selectedMethodId) ?? enabledMethods[0]
+    );
+  }, [enabledMethods, selectedMethodId]);
 
   const handleCopyAccount = async (id: string, value: string) => {
     try {
@@ -169,6 +263,13 @@ export function ProModePanel({
     setUploadError(null);
     setSubmitFeedback(null);
 
+    if (!selectedMethod) {
+      setUploadError(
+        'Belum ada metode pembayaran aktif. Hubungi Master Admin untuk mengaktifkan metode pembayaran.'
+      );
+      return;
+    }
+
     if (!draftProof) {
       setUploadError(
         'Silakan pilih file bukti pembayaran (JPEG, PNG, atau PDF maks. 300 KB) terlebih dahulu.'
@@ -179,7 +280,7 @@ export function ProModePanel({
     setIsSubmitting(true);
     try {
       await onSubmitPaymentProof({
-        methodId: selectedMethodId,
+        methodId: selectedMethod.id,
         methodTitle: selectedMethod.title,
         note: paymentNote.trim(),
         proofDataUrl: draftProof.dataUrl,
@@ -252,10 +353,527 @@ export function ProModePanel({
       });
   }, [schoolAccounts, filter, search, nowMs]);
 
+  const handleUpdateDraftMethod = (
+    id: string,
+    patch: Partial<ProPaymentMethodConfig>
+  ) => {
+    setBillingSavedMsg(null);
+    setBillingError(null);
+    setDraftMethods((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, ...patch } : m))
+    );
+  };
+
+  const handleAddDraftMethod = () => {
+    setBillingSavedMsg(null);
+    setBillingError(null);
+    if (draftMethods.length >= 12) {
+      setBillingError('Maksimal 12 metode pembayaran dapat ditambahkan.');
+      return;
+    }
+    const newId = `pm_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    setDraftMethods((prev) => [
+      ...prev,
+      {
+        id: newId,
+        title: `Metode Baru ${prev.length + 1}`,
+        provider: 'Nama Bank / E-Wallet',
+        accountNumber: '',
+        accountName: 'Tamtowi Yahya',
+        notes:
+          'Lampirkan nama sekolah & NPSN pada keterangan transfer untuk percepatan verifikasi.',
+        enabled: true,
+        qrisImageDataUrl: null,
+      },
+    ]);
+  };
+
+  const handleRemoveDraftMethod = (id: string) => {
+    if (draftMethods.length <= 1) return;
+    setBillingSavedMsg(null);
+    setBillingError(null);
+    setDraftMethods((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleQrisImageUpload = async (
+    methodId: string,
+    e: ChangeEvent<HTMLInputElement>
+  ) => {
+    setBillingError(null);
+    setBillingSavedMsg(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setBillingError('File gambar QRIS harus berupa PNG, JPEG, atau WebP.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await compressQrisImageToDataUrl(file);
+      if (dataUrl.length > 180_000) {
+        setBillingError(
+          'Ukuran gambar QRIS terlalu besar setelah kompresi. Gunakan gambar di bawah 150 KB.'
+        );
+        return;
+      }
+      handleUpdateDraftMethod(methodId, { qrisImageDataUrl: dataUrl });
+    } catch (err) {
+      setBillingError(
+        err instanceof Error ? err.message : 'Gagal memproses gambar QRIS.'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleResetBillingDraft = () => {
+    setBillingError(null);
+    setBillingSavedMsg(null);
+    setDraftPrice(DEFAULT_PRO_MONTHLY_PRICE);
+    setDraftMethods(
+      DEFAULT_PRO_BILLING_SETTINGS.methods.map((m) => ({ ...m }))
+    );
+  };
+
+  const handleSaveBillingSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setBillingError(null);
+    setBillingSavedMsg(null);
+
+    if (!Number.isFinite(draftPrice) || draftPrice < 0 || draftPrice > MAX_PRO_MONTHLY_PRICE) {
+      setBillingError('Nominal harga Mode Pro per bulan tidak valid.');
+      return;
+    }
+
+    if (draftMethods.length === 0) {
+      setBillingError('Minimal harus tersedia 1 metode pembayaran.');
+      return;
+    }
+
+    const enabledCount = draftMethods.filter((m) => m.enabled).length;
+    if (enabledCount === 0) {
+      setBillingError(
+        'Minimal 1 metode pembayaran harus berstatus Aktif agar sekolah dapat melakukan pembayaran.'
+      );
+      return;
+    }
+
+    for (const m of draftMethods) {
+      if (!m.title.trim()) {
+        setBillingError('Judul setiap metode pembayaran wajib diisi.');
+        return;
+      }
+    }
+
+    const payload = normalizeProBillingSettings({
+      monthlyPrice: draftPrice,
+      priceLabel: formatProPriceLabel(draftPrice),
+      methods: draftMethods,
+    });
+
+    setSavingBilling(true);
+    try {
+      await onUpdateProBillingSettings?.(payload);
+      setBillingSavedMsg(
+        `Pengaturan harga (${payload.priceLabel}) dan ${payload.methods.length} metode pembayaran berhasil disimpan & disinkronkan.`
+      );
+    } catch (err) {
+      setBillingError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan pengaturan metode & harga Mode Pro.'
+      );
+    } finally {
+      setSavingBilling(false);
+    }
+  };
+
   // ==========================
   // MASTER ADMIN VIEW
   // ==========================
   if (isMasterAdmin) {
+    if (activeSubMenu === 'pengaturan_pembayaran') {
+      const livePreviewLabel = formatProPriceLabel(draftPrice);
+      const activeMethodsCount = draftMethods.filter((m) => m.enabled).length;
+
+      return (
+        <div
+          className="space-y-5"
+          data-testid="master-pro-billing-settings"
+        >
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="h-11 w-11 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 flex items-center justify-center shrink-0">
+                  <CreditCard
+                    className="h-5 w-5 text-amber-600 dark:text-amber-400"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div>
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                    Pengaturan Harga & Metode Pembayaran Mode Pro
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                    Atur tarif langganan bulanan dan daftar rekening / e-wallet / QRIS yang ditampilkan otomatis pada halaman Mode Pro semua sekolah.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-2.5 text-right shrink-0">
+                <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                  Tarif Tampil di Sekolah
+                </div>
+                <div
+                  data-testid="billing-live-price-preview"
+                  className="text-sm sm:text-base font-bold tabular-nums text-amber-900 dark:text-amber-200 whitespace-nowrap"
+                >
+                  {livePreviewLabel}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {billingError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{billingError}</span>
+            </div>
+          )}
+
+          {billingSavedMsg && (
+            <div
+              data-testid="pro-billing-saved-banner"
+              className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{billingSavedMsg}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveBillingSettings} className="space-y-5">
+            {/* Harga Mode Pro Section */}
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Pengaturan Harga Langganan Mode Pro (1 Bulan)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Nominal dalam Rupiah untuk masa aktif 1 bulan sejak aktivasi oleh Master Admin.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                <div>
+                  <label
+                    htmlFor="pro-monthly-price-input"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Nominal Harga Bulanan (Rp)
+                  </label>
+                  <input
+                    id="pro-monthly-price-input"
+                    data-testid="pro-monthly-price-input"
+                    type="number"
+                    min={0}
+                    max={MAX_PRO_MONTHLY_PRICE}
+                    step={5000}
+                    value={draftPrice}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setBillingSavedMsg(null);
+                      setBillingError(null);
+                      setDraftPrice(Number.isNaN(val) ? 0 : Math.max(0, val));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Pilih Nominal Cepat
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[50_000, 75_000, 100_000, 150_000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setBillingSavedMsg(null);
+                          setBillingError(null);
+                          setDraftPrice(preset);
+                        }}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                          draftPrice === preset
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Rp {preset.toLocaleString('id-ID')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Payment Methods List Editor */}
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    Daftar Metode Pembayaran ({activeMethodsCount} Aktif /{' '}
+                    {draftMethods.length} Total)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Aktifkan, edit nomor rekening/tujuan, unggah gambar QRIS opsional, atau tambah metode pembayaran baru.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="add-payment-method-btn"
+                  onClick={handleAddDraftMethod}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/40 px-3.5 py-2 text-xs font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-sky-900/50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Tambah Metode Pembayaran
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {draftMethods.map((method, index) => (
+                  <div
+                    key={method.id}
+                    data-testid={`pro-billing-method-${method.id}`}
+                    className={`rounded-xl border p-4 space-y-3 transition-colors ${
+                      method.enabled
+                        ? 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50'
+                        : 'border-slate-200/70 dark:border-slate-800 bg-slate-100/60 dark:bg-slate-900/40 opacity-75'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
+                          #{index + 1}
+                        </span>
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {method.title || 'Metode Pembayaran'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={method.enabled}
+                          data-testid={`toggle-method-enabled-${method.id}`}
+                          onClick={() =>
+                            handleUpdateDraftMethod(method.id, {
+                              enabled: !method.enabled,
+                            })
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                            method.enabled
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {method.enabled ? 'Aktif' : 'Nonaktif'}
+                        </button>
+
+                        {draftMethods.length > 1 && (
+                          <button
+                            type="button"
+                            data-testid={`delete-method-${method.id}`}
+                            onClick={() => handleRemoveDraftMethod(method.id)}
+                            aria-label={`Hapus metode ${method.title}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Judul Metode
+                        </label>
+                        <input
+                          type="text"
+                          data-testid={`billing-method-title-${method.id}`}
+                          value={method.title}
+                          maxLength={80}
+                          onChange={(e) =>
+                            handleUpdateDraftMethod(method.id, {
+                              title: e.target.value,
+                            })
+                          }
+                          placeholder="Contoh: Transfer Bank (BRI / BCA)"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Penyedia / Bank / Aplikasi
+                        </label>
+                        <input
+                          type="text"
+                          data-testid={`billing-method-provider-${method.id}`}
+                          value={method.provider}
+                          maxLength={100}
+                          onChange={(e) =>
+                            handleUpdateDraftMethod(method.id, {
+                              provider: e.target.value,
+                            })
+                          }
+                          placeholder="Contoh: Bank BRI — Kode Bank 002"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Nomor Rekening / E-Wallet / ID Merchant
+                        </label>
+                        <input
+                          type="text"
+                          data-testid={`billing-method-account-${method.id}`}
+                          value={method.accountNumber}
+                          maxLength={100}
+                          onChange={(e) =>
+                            handleUpdateDraftMethod(method.id, {
+                              accountNumber: e.target.value,
+                            })
+                          }
+                          placeholder="Contoh: 0123-0104-5890-531"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs sm:text-sm font-mono text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Atas Nama Rekening / Penerima
+                        </label>
+                        <input
+                          type="text"
+                          data-testid={`billing-method-name-${method.id}`}
+                          value={method.accountName}
+                          maxLength={80}
+                          onChange={(e) =>
+                            handleUpdateDraftMethod(method.id, {
+                              accountName: e.target.value,
+                            })
+                          }
+                          placeholder="Contoh: Tamtowi Yahya"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                      <div className="md:col-span-8">
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Instruksi / Catatan untuk Sekolah
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={method.notes}
+                          maxLength={300}
+                          onChange={(e) =>
+                            handleUpdateDraftMethod(method.id, {
+                              notes: e.target.value,
+                            })
+                          }
+                          placeholder="Instruksi singkat untuk sekolah saat mengirim pembayaran..."
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          Gambar QRIS (Opsional)
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                            <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {method.qrisImageDataUrl ? 'Ganti QRIS' : 'Unggah QRIS'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              onChange={(e) => handleQrisImageUpload(method.id, e)}
+                              className="sr-only"
+                            />
+                          </label>
+
+                          {method.qrisImageDataUrl && (
+                            <>
+                              <img
+                                src={method.qrisImageDataUrl}
+                                alt={`Pratinjau QRIS ${method.title}`}
+                                className="h-9 w-9 rounded-lg object-cover border border-slate-300 dark:border-slate-700 bg-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateDraftMethod(method.id, {
+                                    qrisImageDataUrl: null,
+                                  })
+                                }
+                                aria-label="Hapus gambar QRIS"
+                                className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                data-testid="reset-pro-billing-btn"
+                onClick={handleResetBillingDraft}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset ke Default
+              </button>
+
+              <button
+                type="submit"
+                data-testid="save-pro-billing-btn"
+                disabled={savingBilling}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-slate-950 px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" aria-hidden="true" />
+                {savingBilling
+                  ? 'Menyimpan...'
+                  : 'Simpan Pengaturan Harga & Pembayaran'}
+              </button>
+            </div>
+          </form>
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-5" data-testid="master-pro-panel">
         <section
@@ -312,7 +930,7 @@ export function ProModePanel({
                   Verifikasi Pembayaran & Aktivasi Mode Pro
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Tinjau pratinjau bukti pembayaran JPEG/PNG/PDF dari sekolah lalu aktifkan Mode Pro (berlaku tepat 1 bulan sejak aktivasi).
+                  Tarif aktif: <strong className="text-amber-700 dark:text-amber-300">{normalizedBilling.priceLabel}</strong> · Tinjau pratinjau bukti pembayaran lalu aktifkan Mode Pro (1 bulan).
                 </p>
               </div>
             </div>
@@ -746,77 +1364,110 @@ export function ProModePanel({
                   Pilih metode pembayaran yang tersedia untuk berlangganan Mode Pro selama 1 bulan.
                 </p>
               </div>
-              <span className="text-xs font-bold text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap shrink-0">
-                Rp 75.000 / Bulan
+              <span
+                data-testid="school-pro-price-label"
+                className="text-xs font-bold text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap shrink-0"
+              >
+                {normalizedBilling.priceLabel}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {PRO_PAYMENT_METHODS.map((method) => {
-                const active = selectedMethodId === method.id;
-                return (
-                  <button
-                    key={method.id}
-                    type="button"
-                    onClick={() => setSelectedMethodId(method.id)}
-                    className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
-                      active
-                        ? 'border-blue-600 dark:border-sky-400 bg-blue-50/70 dark:bg-sky-950/30'
-                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-slate-900 dark:text-white">
-                      {method.title}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      {method.provider}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {selectedMethod.provider}
-                  </div>
-                  <div className="text-base font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                    {selectedMethod.accountNumber}
-                  </div>
-                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    A.n. {selectedMethod.accountName} · {selectedMethod.priceLabel}
-                  </div>
+            {enabledMethods.length === 0 ? (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 text-xs font-medium text-amber-800 dark:text-amber-300">
+                Belum ada metode pembayaran yang diaktifkan oleh Master Admin saat ini. Silakan hubungi Master Admin.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {enabledMethods.map((method) => {
+                    const active = selectedMethod?.id === method.id;
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        data-testid={`school-payment-method-${method.id}`}
+                        onClick={() => setSelectedMethodId(method.id)}
+                        className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-blue-600 dark:border-sky-400 bg-blue-50/70 dark:bg-sky-950/30'
+                            : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {method.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                          {method.provider}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopyAccount(
-                      selectedMethod.id,
-                      selectedMethod.accountNumber
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-                >
-                  {copiedId === selectedMethod.id ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                      Disalin
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      Salin Nomor
-                    </>
-                  )}
-                </button>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {selectedMethod.notes}
-              </p>
-            </div>
+                {selectedMethod && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {selectedMethod.provider}
+                        </div>
+                        <div className="text-base font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                          {selectedMethod.accountNumber || '—'}
+                        </div>
+                        <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                          A.n. {selectedMethod.accountName || 'Master Admin'} ·{' '}
+                          {normalizedBilling.priceLabel}
+                        </div>
+                      </div>
+
+                      {selectedMethod.accountNumber && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyAccount(
+                              selectedMethod.id,
+                              selectedMethod.accountNumber
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          {copiedId === selectedMethod.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                              Disalin
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              Salin Nomor
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {selectedMethod.qrisImageDataUrl && (
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 inline-flex flex-col items-center gap-1.5">
+                        <img
+                          src={selectedMethod.qrisImageDataUrl}
+                          alt={`QRIS ${selectedMethod.title}`}
+                          className="max-h-48 w-auto object-contain rounded"
+                        />
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          Pindai kode QR untuk membayar {normalizedBilling.priceLabel}
+                        </span>
+                      </div>
+                    )}
+
+                    {selectedMethod.notes && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {selectedMethod.notes}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </section>
 
           {/* Upload Bukti Pembayaran Mode Pro */}
@@ -939,7 +1590,7 @@ export function ProModePanel({
               <button
                 type="submit"
                 data-testid="submit-pro-proof-btn"
-                disabled={isSubmitting || !draftProof}
+                disabled={isSubmitting || !draftProof || !selectedMethod}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer"
               >
                 <Crown className="h-4 w-4" aria-hidden="true" />

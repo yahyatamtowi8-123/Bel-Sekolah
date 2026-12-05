@@ -30,7 +30,10 @@ import type {
 import { audioEngine } from '../utils/audioEngine';
 import { compressAudioFileToDataUrl } from '../utils/audioMedia';
 import { CHIME_PRESET_LABELS } from '../utils/categoryMeta';
-import { isSchoolIdentityLocked } from '../utils/proTierLogic';
+import {
+  DEFAULT_BELL_LOGO_URL,
+  isSchoolIdentityLocked,
+} from '../utils/proTierLogic';
 import { parseBackupPayload } from '../utils/scheduleLogic';
 import type { GlobalOpeningSoundConfig } from '../utils/storage';
 import { DatabaseSyncPanel } from './DatabaseSyncPanel';
@@ -483,16 +486,13 @@ export function BackupAndIdentityPanel({
 
           <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="h-14 w-14 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-              {identity.logoDataUrl ? (
-                <img
-                  src={identity.logoDataUrl}
-                  alt={`Logo ${identity.name}`}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-contain p-1"
-                />
-              ) : (
-                <Building2 className="h-7 w-7 text-blue-700 dark:text-sky-400" aria-hidden="true" />
-              )}
+              <img
+                src={identity.logoDataUrl || DEFAULT_BELL_LOGO_URL}
+                alt={`Logo ${identity.name}`}
+                data-testid="identity-school-logo"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-contain p-1"
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -520,7 +520,9 @@ export function BackupAndIdentityPanel({
                 </label>
               )}
 
-              {identity.logoDataUrl && !identityLocked && (
+              {identity.logoDataUrl &&
+                identity.logoDataUrl !== DEFAULT_BELL_LOGO_URL &&
+                !identityLocked && (
                 <button
                   type="button"
                   onClick={() =>

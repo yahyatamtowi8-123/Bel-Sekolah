@@ -2,7 +2,6 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  Bell,
   Building2,
   CheckCircle2,
   Eye,
@@ -31,6 +30,7 @@ import {
 import { signInWithGoogleOnce, signOutFirebase } from '../utils/firebaseSync';
 import { BackgroundAccentLayer } from './BackgroundAccentLayer';
 import { getThemeMeta } from '../utils/appearanceMeta';
+import { DEFAULT_BELL_LOGO_URL } from '../utils/proTierLogic';
 
 interface LoginScreenProps {
   schoolAccounts: SchoolAccount[];
@@ -293,21 +293,13 @@ export function LoginScreen({
 
   const renderBrandLogo = () => (
     <div className="mx-auto h-16 w-16 rounded-2xl border border-blue-200 dark:border-sky-500/30 bg-white dark:bg-slate-900 shadow-sm flex items-center justify-center overflow-hidden">
-      {masterLogoDataUrl ? (
-        <img
-          src={masterLogoDataUrl}
-          alt="Logo Aplikasi Bel Sekolah"
-          data-testid="login-brand-logo"
-          referrerPolicy="no-referrer"
-          className="h-full w-full object-contain p-2"
-        />
-      ) : (
-        <Bell
-          data-testid="login-brand-bell-fallback"
-          className="h-8 w-8 text-blue-700 dark:text-sky-400"
-          aria-hidden="true"
-        />
-      )}
+      <img
+        src={masterLogoDataUrl || DEFAULT_BELL_LOGO_URL}
+        alt="Logo Aplikasi Bel Sekolah"
+        data-testid="login-brand-logo"
+        referrerPolicy="no-referrer"
+        className="h-full w-full object-contain p-1.5"
+      />
     </div>
   );
 

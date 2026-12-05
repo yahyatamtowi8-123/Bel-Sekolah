@@ -2,6 +2,7 @@ import type {
   AudioSettings,
   BroadcastLogEntry,
   CustomAnnouncementPreset,
+  ProBillingSettings,
   ProPaymentMethodId,
   ProSubscriptionStatus,
   ProfileSchedulesMap,
@@ -10,7 +11,11 @@ import type {
   SchoolActivityEntry,
   SchoolApprovalStatus,
   SchoolIdentity,
+  SupportChatMessage,
+  UserRole,
 } from '../types/bell';
+import { normalizeProBillingSettings } from './proTierLogic';
+import { sanitizeSupportMessage } from './supportChatLogic';
 import {
   loadPendingAppsScriptPayload,
   savePendingAppsScriptPayload,
@@ -37,8 +42,10 @@ export interface AppsScriptSyncPayload {
   openingSoundPreset?: import('../types/bell').ChimePresetId;
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
+  proBillingSettings?: ProBillingSettings;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
+  supportMessages?: SupportChatMessage[];
 }
 
 export interface SchoolWorkspaceRemoteData {
@@ -111,8 +118,10 @@ export function buildAppsScriptPayload(input: {
   openingSoundPreset?: import('../types/bell').ChimePresetId;
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
+  proBillingSettings?: ProBillingSettings;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
+  supportMessages?: SupportChatMessage[];
 }): AppsScriptSyncPayload {
   const {
     customOpeningAudioDataUrl: _openData,
@@ -160,11 +169,21 @@ export function buildAppsScriptPayload(input: {
     ...(input.openingSoundName !== undefined
       ? { openingSoundName: input.openingSoundName }
       : {}),
+    ...(input.proBillingSettings
+      ? {
+          proBillingSettings: normalizeProBillingSettings(
+            input.proBillingSettings
+          ),
+        }
+      : {}),
     ...(Array.isArray(input.schoolAccounts)
       ? { schoolAccounts: input.schoolAccounts }
       : {}),
     ...(Array.isArray(input.schoolActivities)
       ? { schoolActivities: input.schoolActivities.slice(0, 150) }
+      : {}),
+    ...(Array.isArray(input.supportMessages)
+      ? { supportMessages: input.supportMessages.slice(-200) }
       : {}),
   };
 }
@@ -473,6 +492,7 @@ export async function fetchSchoolsFromAppsScript(
   openingSoundPreset?: import('../types/bell').ChimePresetId;
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
+  proBillingSettings?: ProBillingSettings;
 }> {
   const trimmed = url.trim();
   if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -494,6 +514,7 @@ export async function fetchSchoolsFromAppsScript(
       openingSoundPreset?: import('../types/bell').ChimePresetId;
       openingSoundDataUrl?: string | null;
       openingSoundName?: string | null;
+      proBillingSettings?: Partial<ProBillingSettings>;
     };
     if (!json || json.ok === false) return { ok: false, accounts: [] };
     return {
@@ -522,6 +543,10 @@ export async function fetchSchoolsFromAppsScript(
           ? json.openingSoundName
           : json.openingSoundName === null
           ? null
+          : undefined,
+      proBillingSettings:
+        json.proBillingSettings && typeof json.proBillingSettings === 'object'
+          ? normalizeProBillingSettings(json.proBillingSettings)
           : undefined,
     };
   } catch {
@@ -651,6 +676,115 @@ export async function fetchActivitiesFromAppsScript(
     };
   } catch {
     return { ok: false, activities: [] };
+  }
+}
+
+export async function sendSupportMessageToAppsScript(
+  url: string,
+  message: SupportChatMessage
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (
+    !isValidAppsScriptUrl(trimmed) ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'send_support_message',
+          message,
+        }),
+      },
+      8000
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    return { ok: json.ok !== false, error: json.error };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal mengirim pesan.',
+    };
+  }
+}
+
+export async function markSupportReadInAppsScript(
+  url: string,
+  schoolId: string,
+  readerRole: UserRole
+): Promise<{ ok: boolean }> {
+  const trimmed = url.trim();
+  if (
+    !isValidAppsScriptUrl(trimmed) ||
+    !schoolId ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'mark_support_read',
+          schoolId,
+          readerRole,
+        }),
+      },
+      7000
+    );
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchSupportMessagesFromAppsScript(
+  url: string,
+  schoolId?: string
+): Promise<{ ok: boolean; messages: SupportChatMessage[] }> {
+  const trimmed = url.trim();
+  if (
+    !isValidAppsScriptUrl(trimmed) ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
+    return { ok: false, messages: [] };
+  }
+  try {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    const qs = schoolId
+      ? `&schoolId=${encodeURIComponent(schoolId)}`
+      : '';
+    const res = await fetchWithTimeout(
+      `${trimmed}${sep}action=list_support_messages${qs}`,
+      { method: 'GET' },
+      7000
+    );
+    if (!res.ok) return { ok: false, messages: [] };
+    const json = (await res.json()) as {
+      ok?: boolean;
+      messages?: Partial<SupportChatMessage>[];
+    };
+    if (!json || json.ok === false) return { ok: false, messages: [] };
+    const cleaned = Array.isArray(json.messages)
+      ? json.messages
+          .map((m) => sanitizeSupportMessage(m))
+          .filter((m): m is SupportChatMessage => m !== null)
+      : [];
+    return { ok: true, messages: cleaned };
+  } catch {
+    return { ok: false, messages: [] };
   }
 }
 
@@ -822,6 +956,76 @@ function appendActivityToSheet(ss, act) {
   }
 }
 
+function readSupportMessagesFromSheet(ss, filterSchoolId) {
+  var sh = ss.getSheetByName('Pesan_Pelanggan');
+  if (!sh || sh.getLastRow() < 2) return [];
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 11).getValues();
+  return rows.filter(function(r) {
+    if (!r[0] || !r[1]) return false;
+    if (filterSchoolId && String(r[1]) !== String(filterSchoolId)) return false;
+    return true;
+  }).map(function(r) {
+    return {
+      id: String(r[0]),
+      schoolId: String(r[1]),
+      schoolName: String(r[2]),
+      schoolUsername: String(r[3]),
+      senderRole: String(r[4]) === 'master_admin' ? 'master_admin' : 'school_admin',
+      senderName: String(r[5]),
+      category: String(r[6]) || 'umum',
+      text: String(r[7]),
+      readByMaster: r[8] === true || String(r[8]).toUpperCase() === 'TRUE',
+      readBySchool: r[9] === true || String(r[9]).toUpperCase() === 'TRUE',
+      createdAt: String(r[10]) || new Date().toISOString()
+    };
+  });
+}
+
+function upsertSupportMessageToSheet(ss, msg) {
+  var headers = [
+    'ID', 'School_ID', 'Nama_Sekolah', 'Username', 'Pengirim_Role',
+    'Nama_Pengirim', 'Kategori', 'Pesan', 'Dibaca_Master', 'Dibaca_Sekolah', 'Created_At'
+  ];
+  var sh = getOrCreateSheet(ss, 'Pesan_Pelanggan', headers);
+  if (sh.getLastRow() >= 2) {
+    var existingIds = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+    for (var i = 0; i < existingIds.length; i++) {
+      if (String(existingIds[i][0]) === String(msg.id)) {
+        return;
+      }
+    }
+  }
+  sh.appendRow([
+    msg.id, msg.schoolId, msg.schoolName, msg.schoolUsername, msg.senderRole,
+    msg.senderName, msg.category || 'umum', msg.text,
+    Boolean(msg.readByMaster), Boolean(msg.readBySchool), msg.createdAt
+  ]);
+  if (sh.getLastRow() > 402) {
+    sh.deleteRows(2, sh.getLastRow() - 401);
+  }
+}
+
+function markSupportReadInSheet(ss, schoolId, readerRole) {
+  var sh = ss.getSheetByName('Pesan_Pelanggan');
+  if (!sh || sh.getLastRow() < 2 || !schoolId) return;
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 11).getValues();
+  var changed = false;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][1]) !== String(schoolId)) continue;
+    if (readerRole === 'master_admin' && String(rows[i][4]) === 'school_admin' && rows[i][8] !== true) {
+      rows[i][8] = true;
+      changed = true;
+    }
+    if (readerRole === 'school_admin' && String(rows[i][4]) === 'master_admin' && rows[i][9] !== true) {
+      rows[i][9] = true;
+      changed = true;
+    }
+  }
+  if (changed) {
+    sh.getRange(2, 1, rows.length, 11).setValues(rows);
+  }
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'load';
@@ -835,6 +1039,7 @@ function doGet(e) {
       var openingSoundPreset = 'westminster';
       var openingSoundDataUrl = null;
       var openingSoundName = null;
+      var proBillingSettings = null;
       if (shDb && shDb.getLastRow() >= 2) {
         var rawState = shDb.getRange(2, 2).getValue();
         if (rawState) {
@@ -854,6 +1059,9 @@ function doGet(e) {
           if (typeof parsedState.openingSoundName === 'string') {
             openingSoundName = parsedState.openingSoundName;
           }
+          if (parsedState.proBillingSettings && typeof parsedState.proBillingSettings === 'object') {
+            proBillingSettings = parsedState.proBillingSettings;
+          }
         }
       }
       return jsonResponse({
@@ -863,7 +1071,8 @@ function doGet(e) {
         masterLogoDataUrl: masterLogoDataUrl,
         openingSoundPreset: openingSoundPreset,
         openingSoundDataUrl: openingSoundDataUrl,
-        openingSoundName: openingSoundName
+        openingSoundName: openingSoundName,
+        proBillingSettings: proBillingSettings
       });
     }
 
@@ -885,6 +1094,11 @@ function doGet(e) {
     if (action === 'list_activities') {
       var filterId = (e && e.parameter && e.parameter.schoolId) ? e.parameter.schoolId : '';
       return jsonResponse({ ok: true, activities: readActivitiesFromSheet(ss, filterId) });
+    }
+
+    if (action === 'list_support_messages') {
+      var chatSchoolId = (e && e.parameter && e.parameter.schoolId) ? e.parameter.schoolId : '';
+      return jsonResponse({ ok: true, messages: readSupportMessagesFromSheet(ss, chatSchoolId) });
     }
 
     var sheetState = ss.getSheetByName('DB_JSON');
@@ -986,6 +1200,16 @@ function doPost(e) {
     if (payload.action === 'log_activity' && payload.activity) {
       appendActivityToSheet(ss, payload.activity);
       return jsonResponse({ ok: true, logged: true });
+    }
+
+    if (payload.action === 'send_support_message' && payload.message) {
+      upsertSupportMessageToSheet(ss, payload.message);
+      return jsonResponse({ ok: true, sent: true });
+    }
+
+    if (payload.action === 'mark_support_read' && payload.schoolId) {
+      markSupportReadInSheet(ss, payload.schoolId, payload.readerRole || 'master_admin');
+      return jsonResponse({ ok: true, marked: true });
     }
 
     // 1. Sheet Identitas & Status

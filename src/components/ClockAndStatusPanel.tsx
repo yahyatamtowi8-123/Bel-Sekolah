@@ -6,6 +6,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import type {
+  BellChimeScope,
   LanguageMode,
   PlaybackStage,
   ScheduleProfileId,
@@ -27,6 +28,9 @@ interface ClockAndStatusPanelProps {
   playbackStage: PlaybackStage;
   playbackTitle: string;
   languageMode: LanguageMode;
+  bellSoundMuted?: boolean;
+  voiceAnnouncementMuted?: boolean;
+  bellChimeScope?: BellChimeScope;
   onEnterFullscreenDisplay?: () => void;
 }
 
@@ -41,7 +45,10 @@ interface PipelineStepInfo {
 
 function getPipelineSteps(
   stage: PlaybackStage,
-  languageMode: LanguageMode
+  languageMode: LanguageMode,
+  bellSoundMuted: boolean,
+  voiceAnnouncementMuted: boolean,
+  bellChimeScope: BellChimeScope
 ): PipelineStepInfo[] {
   const order: PlaybackStage[] = [
     'opening_chime',
@@ -54,21 +61,33 @@ function getPipelineSteps(
   ];
   const currentIdx = stage === 'idle' ? -1 : order.indexOf(stage);
 
-  const includeId = languageMode === 'bilingual' || languageMode === 'id_only';
-  const includeEn = languageMode === 'bilingual' || languageMode === 'en_only';
+  const includeId =
+    !voiceAnnouncementMuted &&
+    (languageMode === 'bilingual' || languageMode === 'id_only');
+  const includeEn =
+    !voiceAnnouncementMuted &&
+    (languageMode === 'bilingual' || languageMode === 'en_only');
+  const openingDisabled = bellSoundMuted;
+  const closingDisabled =
+    bellSoundMuted || bellChimeScope === 'opening_only';
 
   return [
     {
       id: 'opening',
       number: '1',
-      label: 'Bel Pembuka',
+      label: openingDisabled ? 'Bel Pembuka (Nonaktif)' : 'Bel Pembuka',
       active: stage === 'opening_chime' || stage === 'pause_after_opening',
       completed: currentIdx > 1,
+      disabled: openingDisabled,
     },
     {
       id: 'id',
       number: '2',
-      label: 'Suara ID',
+      label:
+        voiceAnnouncementMuted &&
+        (languageMode === 'bilingual' || languageMode === 'id_only')
+          ? 'Suara ID (Nonaktif)'
+          : 'Suara ID',
       active: stage === 'speech_id' || stage === 'pause_between_languages',
       completed: currentIdx > 3,
       disabled: !includeId,
@@ -76,7 +95,11 @@ function getPipelineSteps(
     {
       id: 'en',
       number: '3',
-      label: 'Suara EN',
+      label:
+        voiceAnnouncementMuted &&
+        (languageMode === 'bilingual' || languageMode === 'en_only')
+          ? 'Suara EN (Nonaktif)'
+          : 'Suara EN',
       active: stage === 'speech_en' || stage === 'pause_before_closing',
       completed: currentIdx > 5,
       disabled: !includeEn,
@@ -84,9 +107,10 @@ function getPipelineSteps(
     {
       id: 'closing',
       number: '4',
-      label: 'Bel Penutup',
+      label: closingDisabled ? 'Bel Penutup (Nonaktif)' : 'Bel Penutup',
       active: stage === 'closing_chime',
       completed: false,
+      disabled: closingDisabled,
     },
   ];
 }
@@ -99,10 +123,19 @@ export function ClockAndStatusPanel({
   playbackStage,
   playbackTitle,
   languageMode,
+  bellSoundMuted = false,
+  voiceAnnouncementMuted = false,
+  bellChimeScope = 'opening_and_closing',
   onEnterFullscreenDisplay,
 }: ClockAndStatusPanelProps) {
   const isPlaying = playbackStage !== 'idle';
-  const pipelineSteps = getPipelineSteps(playbackStage, languageMode);
+  const pipelineSteps = getPipelineSteps(
+    playbackStage,
+    languageMode,
+    bellSoundMuted,
+    voiceAnnouncementMuted,
+    bellChimeScope
+  );
   const profileLabel = SCHEDULE_PROFILE_META[activeProfile].label;
 
   return (

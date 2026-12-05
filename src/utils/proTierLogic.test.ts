@@ -3,8 +3,12 @@ import test from 'node:test';
 import { DEFAULT_AUDIO_SETTINGS } from '../data/defaultSchedules';
 import { DEFAULT_APPEARANCE_SETTINGS } from './appearanceMeta';
 import {
+  DEFAULT_BELL_LOGO_URL,
   PRO_MAX_PROOF_BYTES,
   computeProExpiryIso,
+  formatProPriceLabel,
+  formatRupiahPrice,
+  getEnabledPaymentMethods,
   getRemainingProDays,
   isAccountProActive,
   isAdvancePingCustomLocked,
@@ -20,9 +24,11 @@ import {
   isSpeechEnergyLocked,
   isThemeLocked,
   isVoiceCharacterLocked,
+  normalizeProBillingSettings,
   resolveAccountProStatus,
   resolveEffectiveAppearance,
   resolveEffectiveAudioSettings,
+  resolveEffectiveIdentity,
   resolveEffectiveProfile,
   validatePaymentProofFile,
 } from './proTierLogic';
@@ -246,4 +252,81 @@ test('Effective runtime sanitizers degrade locked settings cleanly for Reguler a
   assert.equal(resolveEffectiveProfile('ramadhan', false), 'reguler');
   assert.equal(resolveEffectiveProfile('libur', false), 'libur');
   assert.equal(resolveEffectiveProfile('ujian', true), 'ujian');
+});
+
+test('Pro billing settings normalize price, formatted label, and enabled payment methods', () => {
+  assert.equal(formatRupiahPrice(95000), 'Rp 95.000');
+  assert.equal(formatProPriceLabel(95000), 'Rp 95.000 / Bulan');
+
+  const normalized = normalizeProBillingSettings({
+    monthlyPrice: 95000,
+    priceLabel: 'Rp 95.000 / Bulan',
+    methods: [
+      {
+        id: 'pm_custom_bca',
+        title: 'BCA Virtual Account',
+        provider: 'Bank BCA',
+        accountNumber: '8800123456',
+        accountName: 'Tamtowi Yahya',
+        notes: 'Otomatis',
+        enabled: true,
+        qrisImageDataUrl: null,
+      },
+      {
+        id: 'ewallet',
+        title: 'DANA Sekolah',
+        provider: 'DANA',
+        accountNumber: '085200011122',
+        accountName: 'Tamtowi Yahya',
+        notes: 'Nonaktif sementara',
+        enabled: false,
+        qrisImageDataUrl: null,
+      },
+    ],
+  });
+
+  assert.equal(normalized.monthlyPrice, 95000);
+  assert.equal(normalized.priceLabel, 'Rp 95.000 / Bulan');
+  assert.equal(normalized.methods.length, 2);
+
+  const enabledOnly = getEnabledPaymentMethods(normalized);
+  assert.equal(enabledOnly.length, 1);
+  assert.equal(enabledOnly[0].id, 'pm_custom_bca');
+});
+
+test('resolveEffectiveIdentity reverts custom logo to default Bell SVG on Reguler/expired while preserving on Pro and Master Admin', () => {
+  const customIdentity = {
+    name: 'SMA Kustom Hebat',
+    subtitle: 'Kota Malang',
+    logoDataUrl: 'data:image/png;base64,CUSTOMLOGO',
+  };
+
+  // Expired or Reguler School Admin reverts logo to default bell SVG & registered school name
+  const downgraded = resolveEffectiveIdentity(
+    customIdentity,
+    false,
+    false,
+    'SMA Negeri Terdaftar'
+  );
+  assert.equal(downgraded.logoDataUrl, DEFAULT_BELL_LOGO_URL);
+  assert.equal(downgraded.name, 'SMA Negeri Terdaftar');
+  assert.equal(downgraded.subtitle, 'Sistem Audio Sekolah Otomatis');
+
+  // Active Pro School Admin preserves custom logo and name
+  const proIdentity = resolveEffectiveIdentity(
+    customIdentity,
+    false,
+    true,
+    'SMA Negeri Terdaftar'
+  );
+  assert.equal(proIdentity.logoDataUrl, 'data:image/png;base64,CUSTOMLOGO');
+  assert.equal(proIdentity.name, 'SMA Kustom Hebat');
+
+  // Master Admin without custom logo uses default Bell SVG
+  const masterDefault = resolveEffectiveIdentity(
+    { name: 'Master Admin', subtitle: 'Pusat Kontrol', logoDataUrl: null },
+    true,
+    true
+  );
+  assert.equal(masterDefault.logoDataUrl, DEFAULT_BELL_LOGO_URL);
 });

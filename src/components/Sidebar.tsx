@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  Bell,
   Building2,
   Cloud,
   Crown,
@@ -10,6 +9,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   MonitorPlay,
   Palette,
   Power,
@@ -29,6 +29,7 @@ import type { AudioSubView } from './AudioSettingsPanel';
 import type { BackupSubView } from './BackupAndIdentityPanel';
 import type { HistorySubView } from './BroadcastHistoryPanel';
 import { PWAInstallButton } from './PWAInstallButton';
+import { DEFAULT_BELL_LOGO_URL } from '../utils/proTierLogic';
 
 export type AppView =
   | 'display'
@@ -37,9 +38,11 @@ export type AppView =
   | 'audio'
   | 'appearance'
   | 'backup'
-  | 'pro';
+  | 'pro'
+  | 'support';
 
 export type DashboardSubView = 'status_quick' | 'jadwal' | 'studio';
+export type ProSubView = 'verifikasi' | 'pengaturan_pembayaran';
 
 export interface SubMenuItem<T extends string = string> {
   id: T;
@@ -95,10 +98,23 @@ export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSub
   ];
 }
 
+export function getProSubMenus(
+  isMasterAdmin: boolean
+): SubMenuItem<ProSubView>[] {
+  if (isMasterAdmin) {
+    return [
+      { id: 'verifikasi', label: 'Verifikasi & Aktivasi' },
+      { id: 'pengaturan_pembayaran', label: 'Metode & Harga Pro' },
+    ];
+  }
+  return [{ id: 'verifikasi', label: 'Langganan Mode Pro' }];
+}
+
 interface SidebarProps {
   session: AuthSession;
   pendingSchoolsCount: number;
   pendingProCount: number;
+  unreadSupportCount: number;
   isProActive: boolean;
   showAuthorCredit: boolean;
   activeView: AppView;
@@ -106,11 +122,13 @@ interface SidebarProps {
   audioSubView: AudioSubView;
   historySubView: HistorySubView;
   backupSubView: BackupSubView;
+  proSubView: ProSubView;
   onSelectView: (view: AppView) => void;
   onSelectDashboardSub: (sub: DashboardSubView) => void;
   onSelectAudioSub: (sub: AudioSubView) => void;
   onSelectHistorySub: (sub: HistorySubView) => void;
   onSelectBackupSub: (sub: BackupSubView) => void;
+  onSelectProSub: (sub: ProSubView) => void;
   identity: SchoolIdentity;
   masterEnabled: boolean;
   onToggleMaster: () => void;
@@ -127,6 +145,7 @@ export function Sidebar({
   session,
   pendingSchoolsCount,
   pendingProCount,
+  unreadSupportCount,
   isProActive,
   showAuthorCredit,
   activeView,
@@ -134,11 +153,13 @@ export function Sidebar({
   audioSubView,
   historySubView,
   backupSubView,
+  proSubView,
   onSelectView,
   onSelectDashboardSub,
   onSelectAudioSub,
   onSelectHistorySub,
   onSelectBackupSub,
+  onSelectProSub,
   identity,
   masterEnabled,
   onToggleMaster,
@@ -156,6 +177,7 @@ export function Sidebar({
   const dashboardSubMenus = getDashboardSubMenus(isProActive);
   const historySubMenus = getHistorySubMenus(isMasterAdmin);
   const backupSubMenus = getBackupSubMenus(isMasterAdmin);
+  const proSubMenus = getProSubMenus(isMasterAdmin);
 
   const navItems: {
     id: AppView;
@@ -179,6 +201,15 @@ export function Sidebar({
           label: 'Mode Pro',
           icon: Crown,
           badgeCount: pendingProCount,
+          subItems: proSubMenus,
+          activeSub: proSubView,
+          onSelectSub: (id) => onSelectProSub(id as ProSubView),
+        },
+        {
+          id: 'support',
+          label: 'Laporan Pelanggan',
+          icon: MessageSquare,
+          badgeCount: unreadSupportCount,
         },
         {
           id: 'history',
@@ -246,6 +277,12 @@ export function Sidebar({
           label: 'Mode Pro',
           icon: Crown,
           badgeText: isProActive ? 'Aktif' : 'Reguler',
+        },
+        {
+          id: 'support',
+          label: 'Hubungi Master Admin',
+          icon: MessageSquare,
+          badgeCount: unreadSupportCount,
         },
       ];
 
@@ -367,19 +404,13 @@ export function Sidebar({
           <div className="flex items-center md:items-start justify-between gap-2.5">
             <div className="flex items-center md:items-start gap-2.5 md:gap-3 min-w-0 flex-1">
               <div className="h-9 w-9 md:h-11 md:w-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                {identity.logoDataUrl ? (
-                  <img
-                    src={identity.logoDataUrl}
-                    alt={`Logo ${identity.name}`}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-contain p-1"
-                  />
-                ) : (
-                  <Bell
-                    className="h-5 w-5 text-blue-700 dark:text-sky-400"
-                    aria-hidden="true"
-                  />
-                )}
+                <img
+                  src={identity.logoDataUrl || DEFAULT_BELL_LOGO_URL}
+                  alt={`Logo ${identity.name}`}
+                  data-testid="sidebar-school-logo"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain p-1"
+                />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
@@ -428,9 +459,15 @@ export function Sidebar({
               >
                 <Menu className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Menu</span>
-                {isMasterAdmin && pendingSchoolsCount > 0 && (
+                {(isMasterAdmin
+                  ? pendingSchoolsCount + pendingProCount + unreadSupportCount
+                  : unreadSupportCount) > 0 && (
                   <span className="font-mono text-[10px] font-bold text-amber-600 dark:text-amber-300">
-                    ({pendingSchoolsCount})
+                    (
+                    {isMasterAdmin
+                      ? pendingSchoolsCount + pendingProCount + unreadSupportCount
+                      : unreadSupportCount}
+                    )
                   </span>
                 )}
               </button>
@@ -599,16 +636,12 @@ export function Sidebar({
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="h-9 w-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                  {identity.logoDataUrl ? (
-                    <img
-                      src={identity.logoDataUrl}
-                      alt={`Logo ${identity.name}`}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-contain p-1"
-                    />
-                  ) : (
-                    <Bell className="h-4 w-4 text-blue-700 dark:text-sky-400" aria-hidden="true" />
-                  )}
+                  <img
+                    src={identity.logoDataUrl || DEFAULT_BELL_LOGO_URL}
+                    alt={`Logo ${identity.name}`}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-contain p-1"
+                  />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-slate-900 dark:text-white truncate">

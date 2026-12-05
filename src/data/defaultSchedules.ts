@@ -106,6 +106,8 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   customPreBellNotes: DEFAULT_CUSTOM_PREBELL_NOTES,
   bellVolume: 0.85,
   bellSoundMuted: false,
+  voiceAnnouncementMuted: false,
+  bellChimeScope: 'opening_and_closing',
   speechVolume: 1.0,
   speechRate: 0.98,
   speechPitch: 1.04,

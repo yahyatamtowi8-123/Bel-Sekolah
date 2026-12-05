@@ -20,12 +20,16 @@ import {
   getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
+  orderBy,
   persistentLocalCache,
   persistentMultipleTabManager,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -37,14 +41,16 @@ import type {
   CustomAnnouncementPreset,
   CustomBellNote,
   GlobalAppSettings,
-  ProPaymentMethodId,
+  ProBillingSettings,
   ProSubscriptionStatus,
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
   SchoolActivityEntry,
   SchoolIdentity,
+  SupportChatMessage,
   SyncConfig,
+  UserRole,
   WeeklySchedule,
 } from '../types/bell';
 import {
@@ -52,7 +58,12 @@ import {
   normalizeUsernameSlug,
   sha256Hex,
 } from './authLogic';
+import { normalizeProBillingSettings } from './proTierLogic';
 import { ORDERED_DAYS, sortScheduleItems } from './scheduleLogic';
+import {
+  sanitizeSupportId,
+  sanitizeSupportMessage,
+} from './supportChatLogic';
 
 export enum OperationType {
   CREATE = 'create',
@@ -242,6 +253,11 @@ export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
       : {}),
     bellVolume: Math.max(0, Math.min(1, Number(settings.bellVolume) || 0)),
     bellSoundMuted: Boolean(settings.bellSoundMuted),
+    voiceAnnouncementMuted: Boolean(settings.voiceAnnouncementMuted),
+    bellChimeScope:
+      settings.bellChimeScope === 'opening_only'
+        ? 'opening_only'
+        : 'opening_and_closing',
     speechVolume: Math.max(0, Math.min(1, Number(settings.speechVolume) || 0)),
     speechRate: Math.max(0.5, Math.min(1.6, Number(settings.speechRate) || 1)),
     speechPitch: Math.max(0.5, Math.min(1.6, Number(settings.speechPitch) || 1)),
@@ -711,7 +727,7 @@ export async function pushSchoolAccountToFirestore(
       ? clampString(account.proRequestedAt, 60)
       : null,
     proPaymentMethod: account.proPaymentMethod
-      ? clampString(account.proPaymentMethod, 32)
+      ? clampString(account.proPaymentMethod, 48)
       : null,
     proPaymentNote: account.proPaymentNote
       ? clampString(account.proPaymentNote, 240)
@@ -760,90 +776,132 @@ export async function syncSchoolAccountsToFirestore(
   }
 }
 
+function mapSchoolAccountDoc(
+  docSnapId: string,
+  d: Record<string, unknown>,
+  nowIso: string
+): SchoolAccount | null {
+  if (
+    typeof d.username !== 'string' ||
+    typeof d.schoolName !== 'string' ||
+    typeof d.passwordHash !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id: typeof d.id === 'string' ? d.id : docSnapId,
+    username: d.username,
+    schoolName: d.schoolName,
+    npsn: typeof d.npsn === 'string' ? d.npsn : '00000000',
+    email: typeof d.email === 'string' ? d.email : '',
+    phone: typeof d.phone === 'string' ? d.phone : '',
+    passwordHash: d.passwordHash,
+    status:
+      d.status === 'approved' || d.status === 'rejected'
+        ? d.status
+        : 'pending',
+    role: 'school_admin',
+    ownerUid: typeof d.ownerUid === 'string' ? d.ownerUid : undefined,
+    approvedAt: typeof d.approvedAt === 'string' ? d.approvedAt : undefined,
+    proStatus:
+      d.proStatus === 'pending' ||
+      d.proStatus === 'active' ||
+      d.proStatus === 'expired'
+        ? (d.proStatus as ProSubscriptionStatus)
+        : 'none',
+    proActivatedAt:
+      typeof d.proActivatedAt === 'string' && d.proActivatedAt
+        ? d.proActivatedAt
+        : undefined,
+    proExpiresAt:
+      typeof d.proExpiresAt === 'string' && d.proExpiresAt
+        ? d.proExpiresAt
+        : undefined,
+    proRequestedAt:
+      typeof d.proRequestedAt === 'string' && d.proRequestedAt
+        ? d.proRequestedAt
+        : undefined,
+    proPaymentMethod:
+      typeof d.proPaymentMethod === 'string' && d.proPaymentMethod.trim()
+        ? d.proPaymentMethod.trim()
+        : undefined,
+    proPaymentNote:
+      typeof d.proPaymentNote === 'string' && d.proPaymentNote
+        ? d.proPaymentNote
+        : undefined,
+    proPaymentProofDataUrl:
+      typeof d.proPaymentProofDataUrl === 'string' && d.proPaymentProofDataUrl
+        ? d.proPaymentProofDataUrl
+        : undefined,
+    proPaymentProofName:
+      typeof d.proPaymentProofName === 'string' && d.proPaymentProofName
+        ? d.proPaymentProofName
+        : undefined,
+    proPaymentProofMime:
+      typeof d.proPaymentProofMime === 'string' && d.proPaymentProofMime
+        ? d.proPaymentProofMime
+        : undefined,
+    proPaymentProofSizeBytes:
+      typeof d.proPaymentProofSizeBytes === 'number'
+        ? d.proPaymentProofSizeBytes
+        : undefined,
+    createdAt: toIsoStringSafe(d.createdAt, nowIso),
+    updatedAt: toIsoStringSafe(d.updatedAt, nowIso),
+  };
+}
+
 export async function loadSchoolAccountsFromFirestore(): Promise<
   SchoolAccount[]
 > {
   const path = 'schoolAccounts';
   try {
-    const snaps = await getDocs(collection(db, 'schoolAccounts'));
+    const snaps = await getDocs(
+      query(collection(db, 'schoolAccounts'), limit(100))
+    );
     const list: SchoolAccount[] = [];
     const nowIso = new Date().toISOString();
     snaps.forEach((docSnap) => {
-      const d = docSnap.data();
-      if (
-        typeof d.username === 'string' &&
-        typeof d.schoolName === 'string' &&
-        typeof d.passwordHash === 'string'
-      ) {
-        list.push({
-          id: typeof d.id === 'string' ? d.id : docSnap.id,
-          username: d.username,
-          schoolName: d.schoolName,
-          npsn: typeof d.npsn === 'string' ? d.npsn : '00000000',
-          email: typeof d.email === 'string' ? d.email : '',
-          phone: typeof d.phone === 'string' ? d.phone : '',
-          passwordHash: d.passwordHash,
-          status:
-            d.status === 'approved' || d.status === 'rejected'
-              ? d.status
-              : 'pending',
-          role: 'school_admin',
-          ownerUid: typeof d.ownerUid === 'string' ? d.ownerUid : undefined,
-          approvedAt: typeof d.approvedAt === 'string' ? d.approvedAt : undefined,
-          proStatus:
-            d.proStatus === 'pending' ||
-            d.proStatus === 'active' ||
-            d.proStatus === 'expired'
-              ? (d.proStatus as ProSubscriptionStatus)
-              : 'none',
-          proActivatedAt:
-            typeof d.proActivatedAt === 'string' && d.proActivatedAt
-              ? d.proActivatedAt
-              : undefined,
-          proExpiresAt:
-            typeof d.proExpiresAt === 'string' && d.proExpiresAt
-              ? d.proExpiresAt
-              : undefined,
-          proRequestedAt:
-            typeof d.proRequestedAt === 'string' && d.proRequestedAt
-              ? d.proRequestedAt
-              : undefined,
-          proPaymentMethod:
-            d.proPaymentMethod === 'bank_transfer' ||
-            d.proPaymentMethod === 'ewallet' ||
-            d.proPaymentMethod === 'qris'
-              ? (d.proPaymentMethod as ProPaymentMethodId)
-              : undefined,
-          proPaymentNote:
-            typeof d.proPaymentNote === 'string' && d.proPaymentNote
-              ? d.proPaymentNote
-              : undefined,
-          proPaymentProofDataUrl:
-            typeof d.proPaymentProofDataUrl === 'string' &&
-            d.proPaymentProofDataUrl
-              ? d.proPaymentProofDataUrl
-              : undefined,
-          proPaymentProofName:
-            typeof d.proPaymentProofName === 'string' && d.proPaymentProofName
-              ? d.proPaymentProofName
-              : undefined,
-          proPaymentProofMime:
-            typeof d.proPaymentProofMime === 'string' && d.proPaymentProofMime
-              ? d.proPaymentProofMime
-              : undefined,
-          proPaymentProofSizeBytes:
-            typeof d.proPaymentProofSizeBytes === 'number'
-              ? d.proPaymentProofSizeBytes
-              : undefined,
-          createdAt: toIsoStringSafe(d.createdAt, nowIso),
-          updatedAt: toIsoStringSafe(d.updatedAt, nowIso),
-        });
-      }
+      const mapped = mapSchoolAccountDoc(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>,
+        nowIso
+      );
+      if (mapped) list.push(mapped);
     });
     return list;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeSchoolAccountsFirestore(
+  onChange: (accounts: SchoolAccount[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'schoolAccounts';
+  return onSnapshot(
+    query(collection(db, 'schoolAccounts'), limit(100)),
+    (snaps) => {
+      const list: SchoolAccount[] = [];
+      const nowIso = new Date().toISOString();
+      snaps.forEach((docSnap) => {
+        const mapped = mapSchoolAccountDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          nowIso
+        );
+        if (mapped) list.push(mapped);
+      });
+      onChange(list);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
 }
 
 export async function deleteSchoolAccountFromFirestore(
@@ -896,6 +954,27 @@ export async function pushGlobalSettingsToFirestore(
   const safeOpeningName = settings.openingSoundName
     ? clampString(settings.openingSoundName, 160)
     : null;
+  const normalizedBilling = normalizeProBillingSettings(
+    settings.proBillingSettings
+  );
+  const safeProBillingSettings = {
+    monthlyPrice: normalizedBilling.monthlyPrice,
+    priceLabel: clampString(normalizedBilling.priceLabel, 80),
+    methods: normalizedBilling.methods.slice(0, 12).map((m) => ({
+      id: clampString(m.id, 48),
+      title: clampString(m.title, 80),
+      provider: clampString(m.provider, 100),
+      accountNumber: clampString(m.accountNumber, 100),
+      accountName: clampString(m.accountName, 80),
+      notes: clampString(m.notes, 300),
+      enabled: Boolean(m.enabled),
+      qrisImageDataUrl:
+        typeof m.qrisImageDataUrl === 'string' &&
+        m.qrisImageDataUrl.length <= 180000
+          ? m.qrisImageDataUrl
+          : null,
+    })),
+  };
 
   try {
     await setDoc(doc(db, 'appSettings', 'global'), {
@@ -906,6 +985,7 @@ export async function pushGlobalSettingsToFirestore(
       openingSoundName: safeOpeningName,
       appsScriptUrl: clampString(settings.appsScriptUrl.trim(), 400),
       spreadsheetUrl: clampString(settings.spreadsheetUrl.trim(), 400),
+      proBillingSettings: safeProBillingSettings,
       updatedBy: clampString(updatedByEmail || 'master_admin', 160),
       updatedAt: serverTimestamp(),
     });
@@ -948,6 +1028,12 @@ function mapGlobalSettingsDoc(
       typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : undefined,
     spreadsheetUrl:
       typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : undefined,
+    proBillingSettings:
+      d.proBillingSettings && typeof d.proBillingSettings === 'object'
+        ? normalizeProBillingSettings(
+            d.proBillingSettings as Partial<ProBillingSettings>
+          )
+        : undefined,
   };
 }
 
@@ -1034,4 +1120,207 @@ export async function loadSchoolActivitiesFromFirestore(): Promise<
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+function mapSupportMessageDoc(
+  docId: string,
+  d: Record<string, unknown>,
+  nowIso: string
+): SupportChatMessage | null {
+  return sanitizeSupportMessage({
+    id: typeof d.id === 'string' ? d.id : docId,
+    schoolId: typeof d.schoolId === 'string' ? d.schoolId : '',
+    schoolName: typeof d.schoolName === 'string' ? d.schoolName : 'Sekolah',
+    schoolUsername:
+      typeof d.schoolUsername === 'string' ? d.schoolUsername : 'admin',
+    senderRole:
+      d.senderRole === 'master_admin' ? 'master_admin' : 'school_admin',
+    senderName: typeof d.senderName === 'string' ? d.senderName : 'Pengguna',
+    category: d.category as SupportChatMessage['category'],
+    text: typeof d.text === 'string' ? d.text : '',
+    readByMaster: Boolean(d.readByMaster),
+    readBySchool: Boolean(d.readBySchool),
+    createdAt:
+      typeof d.createdAtIso === 'string'
+        ? d.createdAtIso
+        : toIsoStringSafe(d.createdAt, nowIso),
+  });
+}
+
+export async function pushSupportMessageToFirestore(
+  message: SupportChatMessage
+): Promise<void> {
+  const clean = sanitizeSupportMessage(message);
+  if (!clean) return;
+
+  const schoolId = sanitizeSupportId(clean.schoolId);
+  const msgId = sanitizeSupportId(clean.id);
+  const threadRef = doc(db, 'supportThreads', schoolId);
+  const msgRef = doc(db, 'supportThreads', schoolId, 'messages', msgId);
+  const path = `supportThreads/${schoolId}/messages/${msgId}`;
+
+  try {
+    const threadSnap = await getDoc(threadRef);
+    const batch = writeBatch(db);
+
+    if (!threadSnap.exists()) {
+      batch.set(threadRef, {
+        schoolId,
+        schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
+        schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+        lastMessageText: clampString(clean.text, 240),
+        lastSenderRole: clean.senderRole,
+        lastMessageAt: clampString(clean.createdAt, 40),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(threadRef, {
+        schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
+        schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+        lastMessageText: clampString(clean.text, 240),
+        lastSenderRole: clean.senderRole,
+        lastMessageAt: clampString(clean.createdAt, 40),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(msgRef, {
+      id: msgId,
+      schoolId,
+      schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
+      schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+      senderRole: clean.senderRole,
+      senderName: clampString(clean.senderName, 140) || 'Admin',
+      category: clean.category,
+      text: clampString(clean.text, 1500),
+      readByMaster: Boolean(clean.readByMaster),
+      readBySchool: Boolean(clean.readBySchool),
+      createdAtIso: clampString(clean.createdAt, 40),
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function markSupportMessagesReadInFirestore(
+  schoolId: string,
+  readerRole: UserRole,
+  messageIds: string[]
+): Promise<void> {
+  if (!schoolId || messageIds.length === 0) return;
+  const safeSchoolId = sanitizeSupportId(schoolId);
+  const path = `supportThreads/${safeSchoolId}/messages`;
+
+  try {
+    const batch = writeBatch(db);
+    for (const rawId of messageIds.slice(0, 40)) {
+      const safeMsgId = sanitizeSupportId(rawId);
+      const ref = doc(db, 'supportThreads', safeSchoolId, 'messages', safeMsgId);
+      if (readerRole === 'master_admin') {
+        batch.update(ref, { readByMaster: true });
+      } else {
+        batch.update(ref, { readBySchool: true });
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function loadAllSupportMessagesFromFirestore(): Promise<
+  SupportChatMessage[]
+> {
+  const path = 'supportThreads';
+  try {
+    const threadSnaps = await getDocs(
+      query(collection(db, 'supportThreads'), limit(50))
+    );
+    const allMessages: SupportChatMessage[] = [];
+    const nowIso = new Date().toISOString();
+
+    await Promise.all(
+      threadSnaps.docs.map(async (threadDoc) => {
+        const msgSnaps = await getDocs(
+          query(
+            collection(db, 'supportThreads', threadDoc.id, 'messages'),
+            orderBy('createdAtIso', 'asc'),
+            limit(80)
+          )
+        );
+        msgSnaps.forEach((docSnap) => {
+          const mapped = mapSupportMessageDoc(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>,
+            nowIso
+          );
+          if (mapped) allMessages.push(mapped);
+        });
+      })
+    );
+
+    return allMessages;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeSupportThreadsFirestore(
+  onThreadsChanged: (schoolIds: string[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'supportThreads';
+  return onSnapshot(
+    query(collection(db, 'supportThreads'), limit(60)),
+    (snaps) => {
+      onThreadsChanged(snaps.docs.map((d) => d.id));
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeThreadMessagesFirestore(
+  schoolId: string,
+  onMessages: (messages: SupportChatMessage[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const safeSchoolId = sanitizeSupportId(schoolId);
+  const path = `supportThreads/${safeSchoolId}/messages`;
+  return onSnapshot(
+    query(
+      collection(db, 'supportThreads', safeSchoolId, 'messages'),
+      orderBy('createdAtIso', 'asc'),
+      limit(120)
+    ),
+    (snaps) => {
+      const nowIso = new Date().toISOString();
+      const list: SupportChatMessage[] = [];
+      snaps.forEach((docSnap) => {
+        const mapped = mapSupportMessageDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          nowIso
+        );
+        if (mapped) list.push(mapped);
+      });
+      onMessages(list);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
 }

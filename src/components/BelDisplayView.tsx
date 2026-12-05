@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { QUICK_TRIGGER_PRESETS } from '../data/defaultSchedules';
 import type {
+  BellChimeScope,
   LanguageMode,
   PlaybackRequest,
   PlaybackStage,
@@ -35,7 +36,10 @@ import {
   SCHEDULE_PROFILE_META,
   VOICE_CHARACTER_META,
 } from '../utils/categoryMeta';
-import { isQuickTriggerLocked } from '../utils/proTierLogic';
+import {
+  DEFAULT_BELL_LOGO_URL,
+  isQuickTriggerLocked,
+} from '../utils/proTierLogic';
 import {
   formatClock24,
   formatCountdown,
@@ -52,6 +56,8 @@ interface BelDisplayViewProps {
   activeProfile: ScheduleProfileId;
   masterEnabled: boolean;
   bellSoundMuted?: boolean;
+  voiceAnnouncementMuted?: boolean;
+  bellChimeScope?: BellChimeScope;
   isProActive: boolean;
   backgroundKeepaliveActive: boolean;
   isOnline: boolean;
@@ -72,7 +78,9 @@ interface BelDisplayViewProps {
 function getPipelineSteps(
   stage: PlaybackStage,
   languageMode: LanguageMode,
-  bellSoundMuted: boolean
+  bellSoundMuted: boolean,
+  voiceAnnouncementMuted: boolean,
+  bellChimeScope: BellChimeScope
 ) {
   const order: PlaybackStage[] = [
     'opening_chime',
@@ -84,22 +92,33 @@ function getPipelineSteps(
     'closing_chime',
   ];
   const currentIdx = stage === 'idle' ? -1 : order.indexOf(stage);
-  const includeId = languageMode === 'bilingual' || languageMode === 'id_only';
-  const includeEn = languageMode === 'bilingual' || languageMode === 'en_only';
+  const includeId =
+    !voiceAnnouncementMuted &&
+    (languageMode === 'bilingual' || languageMode === 'id_only');
+  const includeEn =
+    !voiceAnnouncementMuted &&
+    (languageMode === 'bilingual' || languageMode === 'en_only');
+  const openingDisabled = bellSoundMuted;
+  const closingDisabled =
+    bellSoundMuted || bellChimeScope === 'opening_only';
 
   return [
     {
       id: 'opening',
       number: '1',
-      label: bellSoundMuted ? 'Bel Pembuka (Nonaktif)' : 'Bel Pembuka',
+      label: openingDisabled ? 'Bel Pembuka (Nonaktif)' : 'Bel Pembuka',
       active: stage === 'opening_chime' || stage === 'pause_after_opening',
       completed: currentIdx > 1,
-      disabled: bellSoundMuted,
+      disabled: openingDisabled,
     },
     {
       id: 'id',
       number: '2',
-      label: 'Suara ID',
+      label:
+        voiceAnnouncementMuted &&
+        (languageMode === 'bilingual' || languageMode === 'id_only')
+          ? 'Suara ID (Nonaktif)'
+          : 'Suara ID',
       active: stage === 'speech_id' || stage === 'pause_between_languages',
       completed: currentIdx > 3,
       disabled: !includeId,
@@ -107,7 +126,11 @@ function getPipelineSteps(
     {
       id: 'en',
       number: '3',
-      label: 'Suara EN',
+      label:
+        voiceAnnouncementMuted &&
+        (languageMode === 'bilingual' || languageMode === 'en_only')
+          ? 'Suara EN (Nonaktif)'
+          : 'Suara EN',
       active: stage === 'speech_en' || stage === 'pause_before_closing',
       completed: currentIdx > 5,
       disabled: !includeEn,
@@ -115,10 +138,10 @@ function getPipelineSteps(
     {
       id: 'closing',
       number: '4',
-      label: bellSoundMuted ? 'Bel Penutup (Nonaktif)' : 'Bel Penutup',
+      label: closingDisabled ? 'Bel Penutup (Nonaktif)' : 'Bel Penutup',
       active: stage === 'closing_chime',
       completed: false,
-      disabled: bellSoundMuted,
+      disabled: closingDisabled,
     },
   ];
 }
@@ -153,6 +176,8 @@ export function BelDisplayView({
   activeProfile,
   masterEnabled,
   bellSoundMuted = false,
+  voiceAnnouncementMuted = false,
+  bellChimeScope = 'opening_and_closing',
   isProActive,
   backgroundKeepaliveActive,
   isOnline,
@@ -173,7 +198,9 @@ export function BelDisplayView({
   const pipelineSteps = getPipelineSteps(
     playbackStage,
     languageMode,
-    bellSoundMuted
+    bellSoundMuted,
+    voiceAnnouncementMuted,
+    bellChimeScope
   );
   const profileMeta = SCHEDULE_PROFILE_META[activeProfile];
   const charMeta = VOICE_CHARACTER_META[voiceCharacter];
@@ -208,16 +235,12 @@ export function BelDisplayView({
         {/* Zone 1: School Identity */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl border border-white/15 bg-slate-900/90 flex items-center justify-center overflow-hidden shrink-0">
-            {identity.logoDataUrl ? (
-              <img
-                src={identity.logoDataUrl}
-                alt={`Logo ${identity.name}`}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-contain p-1"
-              />
-            ) : (
-              <Bell className="h-5 w-5 text-sky-400" aria-hidden="true" />
-            )}
+            <img
+              src={identity.logoDataUrl || DEFAULT_BELL_LOGO_URL}
+              alt={`Logo ${identity.name}`}
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-contain p-1"
+            />
           </div>
           <div className="min-w-0">
             <div className="text-sm sm:text-base font-bold text-white tracking-tight truncate">

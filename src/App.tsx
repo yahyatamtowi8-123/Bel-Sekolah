@@ -19,6 +19,7 @@ import type {
   DayKey,
   PlaybackRequest,
   PlaybackStage,
+  ProBillingSettings,
   ProPaymentMethodId,
   ProfileSchedulesMap,
   ScheduleItem,
@@ -28,6 +29,8 @@ import type {
   SchoolActivityEntry,
   SchoolApprovalStatus,
   SchoolIdentity,
+  SupportChatCategory,
+  SupportChatMessage,
   SyncConfig,
   SyncStatusInfo,
   WeeklySchedule,
@@ -41,14 +44,17 @@ import {
   buildAppsScriptPayload,
   fetchActivitiesFromAppsScript,
   fetchSchoolsFromAppsScript,
+  fetchSupportMessagesFromAppsScript,
   flushPendingAppsScriptSync,
   isValidAppsScriptUrl,
   loadSchoolWorkspaceFromAppsScript,
   logActivityToAppsScript,
+  markSupportReadInAppsScript,
   pullFromAppsScript,
   pushToAppsScript,
   registerSchoolToAppsScript,
   saveSchoolWorkspaceToAppsScript,
+  sendSupportMessageToAppsScript,
   submitProPaymentToAppsScript,
   updateSchoolProStatusInAppsScript,
   updateSchoolStatusInAppsScript,
@@ -57,9 +63,11 @@ import { isMasterAdminEmail, normalizeUsernameSlug } from './utils/authLogic';
 import {
   computeProExpiryIso,
   isAccountProActive,
+  normalizeProBillingSettings,
   resolveAccountProStatus,
   resolveEffectiveAppearance,
   resolveEffectiveAudioSettings,
+  resolveEffectiveIdentity,
   resolveEffectiveProfile,
   type AllowedProofMime,
 } from './utils/proTierLogic';
@@ -68,9 +76,11 @@ import {
   deleteSchoolAccountFromFirestore,
   fetchGlobalSettingsFromFirestore,
   fetchSchoolAuthLookupFromFirestore,
+  loadAllSupportMessagesFromFirestore,
   loadInitialCloudWorkspace,
   loadSchoolAccountsFromFirestore,
   loadSchoolActivitiesFromFirestore,
+  markSupportMessagesReadInFirestore,
   pushBroadcastLogToFirestore,
   pushCustomPresetToFirestore,
   pushGlobalSettingsToFirestore,
@@ -78,13 +88,29 @@ import {
   pushSchoolAccountToFirestore,
   pushSchoolActivityToFirestore,
   pushSchoolWorkspaceToFirestore,
+  pushSupportMessageToFirestore,
   signInWithGoogleOnce,
   signOutFirebase,
   subscribeAuthUser,
   subscribeGlobalSettings,
+  subscribeSchoolAccountsFirestore,
   subscribeSchoolWorkspace,
+  subscribeSupportThreadsFirestore,
+  subscribeThreadMessagesFirestore,
   syncSchoolAccountsToFirestore,
 } from './utils/firebaseSync';
+import {
+  broadcastRealtimeEvent,
+  subscribeRealtimeChannel,
+} from './utils/realtimeChannel';
+import {
+  createSupportChatMessage,
+  getUnreadCountForMaster,
+  getUnreadCountForSchool,
+  markThreadMessagesRead,
+  mergeSupportMessages,
+  sanitizeSupportId,
+} from './utils/supportChatLogic';
 import {
   copyDaySchedule,
   findPreBellMatch,
@@ -107,12 +133,14 @@ import {
   loadGlobalAuthorCredit,
   loadGlobalMasterLogo,
   loadGlobalOpeningSound,
+  loadGlobalProBillingSettings,
   loadMasterEnabled,
   loadPendingAppsScriptPayload,
   loadProfileSchedules,
   loadSchoolAccounts,
   loadSchoolActivities,
   loadSchoolIdentity,
+  loadSupportMessages,
   loadSyncConfig,
   saveActiveProfile,
   saveAppearanceSettings,
@@ -123,11 +151,13 @@ import {
   saveGlobalAuthorCredit,
   saveGlobalMasterLogo,
   saveGlobalOpeningSound,
+  saveGlobalProBillingSettings,
   saveMasterEnabled,
   saveProfileSchedules,
   saveSchoolAccounts,
   saveSchoolActivities,
   saveSchoolIdentity,
+  saveSupportMessages,
   saveSyncConfig,
   type GlobalOpeningSoundConfig,
 } from './utils/storage';
@@ -151,6 +181,7 @@ import { ClockAndStatusPanel } from './components/ClockAndStatusPanel';
 import { CopyScheduleModal } from './components/CopyScheduleModal';
 import { CustomPagingPanel } from './components/CustomPagingPanel';
 import { LoginScreen } from './components/LoginScreen';
+import { MasterNotificationBar } from './components/MasterNotificationBar';
 import { OpeningSplash } from './components/OpeningSplash';
 import { ProModePanel } from './components/ProModePanel';
 import { ProUpgradeModal } from './components/ProUpgradeModal';
@@ -158,14 +189,17 @@ import { QuickTriggersPanel } from './components/QuickTriggersPanel';
 import { ScheduleFormModal } from './components/ScheduleFormModal';
 import { ScheduleManager } from './components/ScheduleManager';
 import { SchoolManagementPanel } from './components/SchoolManagementPanel';
+import { SupportChatPanel } from './components/SupportChatPanel';
 import {
   AUDIO_SUB_MENUS,
   Sidebar,
   getBackupSubMenus,
   getDashboardSubMenus,
   getHistorySubMenus,
+  getProSubMenus,
   type AppView,
   type DashboardSubView,
+  type ProSubView,
   type SubMenuItem,
 } from './components/Sidebar';
 
@@ -296,6 +330,12 @@ export default function App() {
   const [schoolActivities, setSchoolActivities] = useState<
     SchoolActivityEntry[]
   >(() => loadSchoolActivities());
+  const [supportMessages, setSupportMessages] = useState<SupportChatMessage[]>(
+    () => loadSupportMessages()
+  );
+  const [selectedSupportSchoolId, setSelectedSupportSchoolId] =
+    useState<string>('');
+  const [supportSyncing, setSupportSyncing] = useState(false);
   const [registrySyncing, setRegistrySyncing] = useState(false);
 
   const [showAuthorCredit, setShowAuthorCredit] = useState<boolean>(() =>
@@ -307,6 +347,8 @@ export default function App() {
   const [openingSound, setOpeningSound] = useState<GlobalOpeningSoundConfig>(() =>
     loadGlobalOpeningSound()
   );
+  const [proBillingSettings, setProBillingSettings] =
+    useState<ProBillingSettings>(() => loadGlobalProBillingSettings());
   const [redirectLoginError, setRedirectLoginError] = useState<string | null>(
     null
   );
@@ -354,6 +396,7 @@ export default function App() {
   const [backupSubView, setBackupSubView] = useState<BackupSubView>(() =>
     initialSession?.role === 'master_admin' ? 'cloud_sync' : 'identitas'
   );
+  const [proSubView, setProSubView] = useState<ProSubView>('verifikasi');
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [selectedDay, setSelectedDay] = useState<DayKey>(() => {
@@ -395,6 +438,8 @@ export default function App() {
   const hydratedScopeRef = useRef<string>(initialScope);
   const intentionalLogoutRef = useRef<boolean>(false);
   const syncedSchoolSigsRef = useRef<Map<string, string>>(new Map());
+  const syncedSupportMsgIdsRef = useRef<Set<string>>(new Set());
+  const autoExpiredHandledRef = useRef<string>('');
   const authSessionRef = useRef<AuthSession | null>(authSession);
   authSessionRef.current = authSession;
   const handleLoginSuccessRef = useRef<(session: AuthSession) => void>(() => {});
@@ -430,6 +475,22 @@ export default function App() {
   const effectiveAudioSettings = useMemo(
     () => resolveEffectiveAudioSettings(audioSettings, isProActive),
     [audioSettings, isProActive]
+  );
+  const effectiveIdentity = useMemo(
+    () =>
+      resolveEffectiveIdentity(
+        schoolIdentity,
+        isMasterAdmin,
+        isProActive,
+        currentSchoolAccount?.schoolName || authSession?.schoolName
+      ),
+    [
+      schoolIdentity,
+      isMasterAdmin,
+      isProActive,
+      currentSchoolAccount?.schoolName,
+      authSession?.schoolName,
+    ]
   );
 
   const settingsRef = useRef<AudioSettings>(effectiveAudioSettings);
@@ -590,12 +651,46 @@ export default function App() {
   }, [schoolActivities]);
 
   useEffect(() => {
+    saveSupportMessages(supportMessages);
+  }, [supportMessages]);
+
+  // Same-origin cross-tab realtime channel (BroadcastChannel + storage events)
+  useEffect(() => {
+    return subscribeRealtimeChannel({
+      onSupportMessages: (incoming) => {
+        if (incoming.length > 0) {
+          setSupportMessages((prev) => mergeSupportMessages(prev, incoming));
+        } else {
+          setSupportMessages(loadSupportMessages());
+        }
+      },
+      onSupportRead: (schoolId, readerRole) => {
+        setSupportMessages((prev) => {
+          const res = markThreadMessagesRead(prev, schoolId, readerRole);
+          return res.changedIds.length > 0 ? res.next : prev;
+        });
+      },
+      onSchoolAccounts: (incoming) => {
+        if (incoming.length > 0) {
+          setSchoolAccounts((prev) => mergeSchoolAccounts(prev, incoming));
+        } else {
+          setSchoolAccounts(loadSchoolAccounts());
+        }
+      },
+    });
+  }, []);
+
+  useEffect(() => {
     saveGlobalMasterLogo(masterLogoDataUrl);
   }, [masterLogoDataUrl]);
 
   useEffect(() => {
     saveGlobalOpeningSound(openingSound);
   }, [openingSound]);
+
+  useEffect(() => {
+    saveGlobalProBillingSettings(proBillingSettings);
+  }, [proBillingSettings]);
 
   // Global app settings subscription & cross-device Netlify bootstrap (Firestore)
   useEffect(() => {
@@ -607,6 +702,7 @@ export default function App() {
       openingSoundName?: string | null;
       appsScriptUrl?: string;
       spreadsheetUrl?: string;
+      proBillingSettings?: ProBillingSettings;
     }) => {
       if (typeof remote.showAuthorCredit === 'boolean') {
         setShowAuthorCredit(remote.showAuthorCredit);
@@ -640,6 +736,11 @@ export default function App() {
           saveGlobalOpeningSound(next);
           return next;
         });
+      }
+      if (remote.proBillingSettings !== undefined) {
+        const normalized = normalizeProBillingSettings(remote.proBillingSettings);
+        setProBillingSettings(normalized);
+        saveGlobalProBillingSettings(normalized);
       }
       if (remote.appsScriptUrl || remote.spreadsheetUrl) {
         setSyncConfig((prev) => ({
@@ -706,6 +807,13 @@ export default function App() {
               saveGlobalOpeningSound(next);
               return next;
             });
+          }
+          if (schoolsRes.proBillingSettings) {
+            const normalized = normalizeProBillingSettings(
+              schoolsRes.proBillingSettings
+            );
+            setProBillingSettings(normalized);
+            saveGlobalProBillingSettings(normalized);
           }
         }
 
@@ -801,11 +909,21 @@ export default function App() {
   // Firebase Auth & Master Admin Workspace Sync Listener
   useEffect(() => {
     let unsubWorkspace: (() => void) | null = null;
+    let unsubAccounts: (() => void) | null = null;
+    let unsubSupportThreads: (() => void) | null = null;
 
     const unsubAuth = subscribeAuthUser(async (user) => {
       if (unsubWorkspace) {
         unsubWorkspace();
         unsubWorkspace = null;
+      }
+      if (unsubAccounts) {
+        unsubAccounts();
+        unsubAccounts = null;
+      }
+      if (unsubSupportThreads) {
+        unsubSupportThreads();
+        unsubSupportThreads = null;
       }
 
       if (!user || !isMasterAdminEmail(user.email)) {
@@ -851,11 +969,13 @@ export default function App() {
       }));
 
       try {
-        const [initial, remoteAccounts, remoteActivities] = await Promise.all([
-          loadInitialCloudWorkspace(user.uid),
-          loadSchoolAccountsFromFirestore().catch(() => []),
-          loadSchoolActivitiesFromFirestore().catch(() => []),
-        ]);
+        const [initial, remoteAccounts, remoteActivities, remoteSupportMsgs] =
+          await Promise.all([
+            loadInitialCloudWorkspace(user.uid),
+            loadSchoolAccountsFromFirestore().catch(() => []),
+            loadSchoolActivitiesFromFirestore().catch(() => []),
+            loadAllSupportMessagesFromFirestore().catch(() => []),
+          ]);
 
         if (remoteAccounts.length > 0) {
           setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccounts));
@@ -872,6 +992,13 @@ export default function App() {
           );
         }
 
+        if (remoteSupportMsgs.length > 0) {
+          remoteSupportMsgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
+          setSupportMessages((prev) =>
+            mergeSupportMessages(prev, remoteSupportMsgs)
+          );
+        }
+
         // Keep Firestore /appSettings/global synced with Master Admin settings for Netlify cross-device bootstrap
         void pushGlobalSettingsToFirestore(
           {
@@ -882,6 +1009,7 @@ export default function App() {
             openingSoundName: openingSound.name,
             appsScriptUrl: syncConfig.appsScriptUrl,
             spreadsheetUrl: syncConfig.spreadsheetUrl,
+            proBillingSettings,
           },
           'master_admin'
         ).catch(() => {});
@@ -987,6 +1115,22 @@ export default function App() {
             }));
           }
         );
+        unsubAccounts = subscribeSchoolAccountsFirestore((remoteAccs) => {
+          if (remoteAccs.length > 0) {
+            setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccs));
+          }
+        });
+
+        unsubSupportThreads = subscribeSupportThreadsFirestore(() => {
+          void loadAllSupportMessagesFromFirestore()
+            .then((msgs) => {
+              if (msgs.length > 0) {
+                msgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
+                setSupportMessages((prev) => mergeSupportMessages(prev, msgs));
+              }
+            })
+            .catch(() => {});
+        });
       } catch (err) {
         setSyncStatus((prev) => ({
           ...prev,
@@ -1002,9 +1146,41 @@ export default function App() {
     return () => {
       unsubAuth();
       if (unsubWorkspace) unsubWorkspace();
+      if (unsubAccounts) unsubAccounts();
+      if (unsubSupportThreads) unsubSupportThreads();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authSession?.role]);
+
+  // Firestore active thread realtime message stream for Master Admin
+  useEffect(() => {
+    if (
+      !isMasterAdmin ||
+      !firebaseUid ||
+      !isOnline ||
+      activeView !== 'support' ||
+      !selectedSupportSchoolId
+    ) {
+      return;
+    }
+
+    const unsub = subscribeThreadMessagesFirestore(
+      selectedSupportSchoolId,
+      (msgs) => {
+        if (msgs.length > 0) {
+          msgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
+          setSupportMessages((prev) => mergeSupportMessages(prev, msgs));
+        }
+      }
+    );
+    return () => unsub();
+  }, [
+    isMasterAdmin,
+    firebaseUid,
+    isOnline,
+    activeView,
+    selectedSupportSchoolId,
+  ]);
 
   // Keep Firestore schoolAccounts + schoolAuthLookup in sync whenever Master Admin has accounts loaded/changed
   useEffect(() => {
@@ -1110,6 +1286,8 @@ export default function App() {
         openingSoundName: openingSound.name,
         schoolAccounts,
         schoolActivities,
+        proBillingSettings,
+        supportMessages: supportMessages.slice(-200),
       });
 
       const res = await pushToAppsScript(syncConfig.appsScriptUrl, payload);
@@ -1153,6 +1331,7 @@ export default function App() {
     openingSound,
     schoolAccounts,
     schoolActivities,
+    proBillingSettings,
     isOnline,
   ]);
 
@@ -1331,6 +1510,18 @@ export default function App() {
           mergeSchoolActivities(prev, res.data?.schoolActivities ?? [])
         );
       }
+      if (res.data.proBillingSettings) {
+        const normalized = normalizeProBillingSettings(
+          res.data.proBillingSettings
+        );
+        setProBillingSettings(normalized);
+        saveGlobalProBillingSettings(normalized);
+      }
+      if (Array.isArray(res.data.supportMessages)) {
+        setSupportMessages((prev) =>
+          mergeSupportMessages(prev, res.data?.supportMessages ?? [])
+        );
+      }
     }
     setSyncStatus((prev) => ({
       ...prev,
@@ -1401,6 +1592,10 @@ export default function App() {
   const handleRegisterSchool = useCallback(
     async (newAccount: SchoolAccount) => {
       setSchoolAccounts((prev) => [newAccount, ...prev]);
+      broadcastRealtimeEvent({
+        type: 'school_accounts_updated',
+        accounts: [newAccount],
+      });
       const resolvedUrl = await resolveActiveAppsScriptUrl();
       if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
         await registerSchoolToAppsScript(resolvedUrl, newAccount).catch(() => {});
@@ -1455,6 +1650,13 @@ export default function App() {
               return next;
             });
           }
+          if (res.proBillingSettings) {
+            const normalized = normalizeProBillingSettings(
+              res.proBillingSettings
+            );
+            setProBillingSettings(normalized);
+            saveGlobalProBillingSettings(normalized);
+          }
         }
       }
 
@@ -1485,6 +1687,13 @@ export default function App() {
         ]);
         if (sheetRes.ok) {
           merged = mergeSchoolAccounts(merged, sheetRes.accounts);
+          if (sheetRes.proBillingSettings) {
+            const normalized = normalizeProBillingSettings(
+              sheetRes.proBillingSettings
+            );
+            setProBillingSettings(normalized);
+            saveGlobalProBillingSettings(normalized);
+          }
         }
         if (actRes.ok) {
           mergedActs = mergeSchoolActivities(mergedActs, actRes.activities);
@@ -1533,6 +1742,12 @@ export default function App() {
         })
       );
 
+      if (updatedAccount) {
+        broadcastRealtimeEvent({
+          type: 'school_accounts_updated',
+          accounts: [updatedAccount],
+        });
+      }
       if (updatedAccount && firebaseUid && isMasterAdmin) {
         void pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
       }
@@ -1580,14 +1795,14 @@ export default function App() {
             (identSlug && normalizeUsernameSlug(acc.username) === identSlug)
         );
         if (!exists) return prev;
-        return prev.map((acc) => {
+        const nextList = prev.map((acc) => {
           const matches =
             acc.id === targetId ||
             (identSlug && normalizeUsernameSlug(acc.username) === identSlug);
           if (!matches) return acc;
           return {
             ...acc,
-            proStatus: 'pending',
+            proStatus: 'pending' as const,
             proRequestedAt: nowIso,
             proPaymentMethod: payload.methodId,
             proPaymentNote: payload.note || payload.methodTitle,
@@ -1598,6 +1813,18 @@ export default function App() {
             updatedAt: nowIso,
           };
         });
+        const updatedSelf = nextList.find(
+          (acc) =>
+            acc.id === targetId ||
+            (identSlug && normalizeUsernameSlug(acc.username) === identSlug)
+        );
+        if (updatedSelf) {
+          broadcastRealtimeEvent({
+            type: 'school_accounts_updated',
+            accounts: [updatedSelf],
+          });
+        }
+        return nextList;
       });
 
       recordSchoolActivity(
@@ -1654,6 +1881,12 @@ export default function App() {
         )
       );
 
+      if (updatedAccount) {
+        broadcastRealtimeEvent({
+          type: 'school_accounts_updated',
+          accounts: [updatedAccount],
+        });
+      }
       if (updatedAccount && firebaseUid) {
         await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
       }
@@ -1702,6 +1935,12 @@ export default function App() {
         )
       );
 
+      if (updatedAccount) {
+        broadcastRealtimeEvent({
+          type: 'school_accounts_updated',
+          accounts: [updatedAccount],
+        });
+      }
       if (updatedAccount && firebaseUid) {
         await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
       }
@@ -1721,6 +1960,192 @@ export default function App() {
     [isMasterAdmin, schoolAccounts, firebaseUid, syncConfig.appsScriptUrl]
   );
 
+  // Realtime Support Chat Handlers & Adaptive Cross-Device Sync
+  const handleSyncSupportMessages = useCallback(
+    async (silent = false) => {
+      if (!authSession) return;
+      if (!silent) setSupportSyncing(true);
+      try {
+        let merged = loadSupportMessages();
+
+        if (isMasterAdmin && firebaseUid && isOnline) {
+          const fsMsgs = await loadAllSupportMessagesFromFirestore().catch(
+            () => []
+          );
+          if (fsMsgs.length > 0) {
+            fsMsgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
+            merged = mergeSupportMessages(merged, fsMsgs);
+          }
+        }
+
+        const resolvedUrl = await resolveActiveAppsScriptUrl();
+        if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+          const scopeSchool = isMasterAdmin
+            ? undefined
+            : authSession.schoolId || authSession.userId;
+          const sheetRes = await fetchSupportMessagesFromAppsScript(
+            resolvedUrl,
+            scopeSchool
+          ).catch(() => ({ ok: false, messages: [] as SupportChatMessage[] }));
+          if (sheetRes.ok && sheetRes.messages.length > 0) {
+            merged = mergeSupportMessages(merged, sheetRes.messages);
+            if (isMasterAdmin && firebaseUid) {
+              for (const m of sheetRes.messages) {
+                if (!syncedSupportMsgIdsRef.current.has(m.id)) {
+                  syncedSupportMsgIdsRef.current.add(m.id);
+                  void pushSupportMessageToFirestore(m).catch(() => {
+                    syncedSupportMsgIdsRef.current.delete(m.id);
+                  });
+                }
+              }
+            }
+          }
+
+          // For Master Admin: keep pending account & Pro notification counts fresh across devices
+          if (isMasterAdmin) {
+            const accRes = await fetchSchoolsFromAppsScript(resolvedUrl).catch(
+              () => ({ ok: false, accounts: [] as SchoolAccount[] })
+            );
+            if (accRes.ok && accRes.accounts.length > 0) {
+              setSchoolAccounts((prev) =>
+                mergeSchoolAccounts(prev, accRes.accounts)
+              );
+            }
+          }
+        }
+
+        setSupportMessages((prev) => mergeSupportMessages(prev, merged));
+      } finally {
+        if (!silent) setSupportSyncing(false);
+      }
+    },
+    [
+      authSession,
+      isMasterAdmin,
+      firebaseUid,
+      isOnline,
+      resolveActiveAppsScriptUrl,
+    ]
+  );
+
+  useEffect(() => {
+    if (!authSession || !isOnline) return;
+    void handleSyncSupportMessages(true);
+
+    const intervalMs = activeView === 'support' ? 2500 : 8000;
+    const timer = window.setInterval(() => {
+      void handleSyncSupportMessages(true);
+    }, intervalMs);
+
+    const handleFocus = () => {
+      void handleSyncSupportMessages(true);
+    };
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [authSession, isOnline, activeView, handleSyncSupportMessages]);
+
+  const handleSendSupportMessage = useCallback(
+    async (input: {
+      schoolId: string;
+      schoolName: string;
+      schoolUsername: string;
+      category: SupportChatCategory;
+      text: string;
+    }) => {
+      if (!authSession) return;
+      const msg = createSupportChatMessage({
+        id: generateItemId(),
+        schoolId: input.schoolId,
+        schoolName: input.schoolName,
+        schoolUsername: input.schoolUsername,
+        senderRole: isMasterAdmin ? 'master_admin' : 'school_admin',
+        senderName: isMasterAdmin
+          ? 'Master Admin'
+          : authSession.schoolName || authSession.username,
+        category: input.category,
+        text: input.text,
+      });
+      if (!msg) return;
+
+      syncedSupportMsgIdsRef.current.add(msg.id);
+      setSupportMessages((prev) => {
+        const next = mergeSupportMessages(prev, [msg]);
+        saveSupportMessages(next);
+        return next;
+      });
+      broadcastRealtimeEvent({
+        type: 'support_message',
+        message: msg,
+      });
+
+      if (isMasterAdmin && firebaseUid && isOnline) {
+        void pushSupportMessageToFirestore(msg).catch(() => {});
+      }
+
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        void sendSupportMessageToAppsScript(resolvedUrl, msg).catch(() => {});
+      }
+    },
+    [
+      authSession,
+      isMasterAdmin,
+      firebaseUid,
+      isOnline,
+      resolveActiveAppsScriptUrl,
+    ]
+  );
+
+  const handleMarkSupportRead = useCallback(
+    (schoolId: string) => {
+      if (!authSession || !schoolId) return;
+      const readerRole = isMasterAdmin ? 'master_admin' : 'school_admin';
+      const check = markThreadMessagesRead(supportMessages, schoolId, readerRole);
+      if (check.changedIds.length === 0) return;
+
+      setSupportMessages((prev) => {
+        const res = markThreadMessagesRead(prev, schoolId, readerRole);
+        if (res.changedIds.length === 0) return prev;
+        saveSupportMessages(res.next);
+        return res.next;
+      });
+
+      broadcastRealtimeEvent({
+        type: 'support_read',
+        schoolId,
+        readerRole,
+      });
+
+      if (isMasterAdmin && firebaseUid && isOnline) {
+        void markSupportMessagesReadInFirestore(
+          schoolId,
+          readerRole,
+          check.changedIds
+        ).catch(() => {});
+      }
+
+      if (isOnline && isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+        void markSupportReadInAppsScript(
+          syncConfig.appsScriptUrl,
+          schoolId,
+          readerRole
+        ).catch(() => {});
+      }
+    },
+    [
+      authSession,
+      isMasterAdmin,
+      supportMessages,
+      firebaseUid,
+      isOnline,
+      syncConfig.appsScriptUrl,
+    ]
+  );
+
   const handleLoginSuccess = useCallback(
     (session: AuthSession) => {
       if (
@@ -1732,6 +2157,7 @@ export default function App() {
       }
 
       intentionalLogoutRef.current = false;
+      autoExpiredHandledRef.current = '';
       const nextScope = getScopeKey(session);
       const fallbackName =
         session.role === 'school_admin' ? session.schoolName : undefined;
@@ -1748,6 +2174,7 @@ export default function App() {
       setBackupSubView(
         session.role === 'master_admin' ? 'cloud_sync' : 'identitas'
       );
+      setProSubView('verifikasi');
 
       if (session.role === 'school_admin') {
         recordSchoolActivity(
@@ -1909,6 +2336,7 @@ export default function App() {
             openingSoundName: openingSound.name,
             appsScriptUrl: syncConfig.appsScriptUrl,
             spreadsheetUrl: syncConfig.spreadsheetUrl,
+            proBillingSettings,
           },
           'master_admin'
         ).catch(() => {});
@@ -1923,6 +2351,7 @@ export default function App() {
       openingSound.preset,
       syncConfig.appsScriptUrl,
       syncConfig.spreadsheetUrl,
+      proBillingSettings,
     ]
   );
 
@@ -1939,6 +2368,7 @@ export default function App() {
             openingSoundName: openingSound.name,
             appsScriptUrl: next.appsScriptUrl,
             spreadsheetUrl: next.spreadsheetUrl,
+            proBillingSettings,
           },
           'master_admin'
         ).catch(() => {});
@@ -1952,6 +2382,7 @@ export default function App() {
       openingSound.dataUrl,
       openingSound.name,
       openingSound.preset,
+      proBillingSettings,
     ]
   );
 
@@ -1970,6 +2401,7 @@ export default function App() {
             openingSoundName: next.name,
             appsScriptUrl: syncConfig.appsScriptUrl,
             spreadsheetUrl: syncConfig.spreadsheetUrl,
+            proBillingSettings,
           },
           'master_admin'
         ).catch(() => {});
@@ -1982,6 +2414,71 @@ export default function App() {
       masterLogoDataUrl,
       syncConfig.appsScriptUrl,
       syncConfig.spreadsheetUrl,
+      proBillingSettings,
+    ]
+  );
+
+  const handleUpdateProBillingSettings = useCallback(
+    async (next: ProBillingSettings) => {
+      if (!isMasterAdmin) return;
+      const normalized = normalizeProBillingSettings(next);
+      setProBillingSettings(normalized);
+      saveGlobalProBillingSettings(normalized);
+      if (firebaseUid) {
+        await pushGlobalSettingsToFirestore(
+          {
+            showAuthorCredit,
+            masterLogoDataUrl,
+            openingSoundPreset: openingSound.preset,
+            openingSoundDataUrl: openingSound.dataUrl,
+            openingSoundName: openingSound.name,
+            appsScriptUrl: syncConfig.appsScriptUrl,
+            spreadsheetUrl: syncConfig.spreadsheetUrl,
+            proBillingSettings: normalized,
+          },
+          'master_admin'
+        );
+      }
+      if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+        const payload = buildAppsScriptPayload({
+          schoolIdentity,
+          activeProfile,
+          masterEnabled,
+          audioSettings,
+          profileSchedules,
+          customPresets,
+          broadcastLog,
+          showAuthorCredit,
+          masterLogoDataUrl,
+          openingSoundPreset: openingSound.preset,
+          openingSoundDataUrl: openingSound.dataUrl,
+          openingSoundName: openingSound.name,
+          schoolAccounts,
+          schoolActivities,
+          proBillingSettings: normalized,
+        });
+        await pushToAppsScript(syncConfig.appsScriptUrl, payload).catch(() => {});
+      }
+    },
+    [
+      isMasterAdmin,
+      firebaseUid,
+      showAuthorCredit,
+      masterLogoDataUrl,
+      openingSound.dataUrl,
+      openingSound.name,
+      openingSound.preset,
+      syncConfig.appsScriptUrl,
+      syncConfig.spreadsheetUrl,
+      schoolIdentity,
+      activeProfile,
+      masterEnabled,
+      audioSettings,
+      profileSchedules,
+      customPresets,
+      broadcastLog,
+      schoolAccounts,
+      schoolActivities,
     ]
   );
 
@@ -2002,6 +2499,7 @@ export default function App() {
               openingSoundName: openingSound.name,
               appsScriptUrl: syncConfig.appsScriptUrl,
               spreadsheetUrl: syncConfig.spreadsheetUrl,
+              proBillingSettings,
             },
             'master_admin'
           ).catch(() => {});
@@ -2022,9 +2520,113 @@ export default function App() {
       openingSound.preset,
       syncConfig.appsScriptUrl,
       syncConfig.spreadsheetUrl,
+      proBillingSettings,
       recordSchoolActivity,
     ]
   );
+
+  // Automatic full downgrade & default logo reset when Mode Pro 1-month period expires
+  useEffect(() => {
+    if (isMasterAdmin || !authSession || !currentSchoolAccount) return;
+    if (resolveAccountProStatus(currentSchoolAccount, nowMs) !== 'expired') {
+      return;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const targetId = currentSchoolAccount.id;
+    const registeredName =
+      currentSchoolAccount.schoolName?.trim() ||
+      authSession.schoolName ||
+      schoolIdentity.name;
+
+    if (currentSchoolAccount.proStatus !== 'expired') {
+      setSchoolAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === targetId
+            ? {
+                ...acc,
+                proStatus: 'expired',
+                updatedAt: nowIso,
+              }
+            : acc
+        )
+      );
+      if (isOnline) {
+        void resolveActiveAppsScriptUrl().then((url) => {
+          if (isValidAppsScriptUrl(url)) {
+            void updateSchoolProStatusInAppsScript(url, targetId, {
+              proStatus: 'expired',
+              proActivatedAt: currentSchoolAccount.proActivatedAt || '',
+              proExpiresAt: currentSchoolAccount.proExpiresAt || '',
+              updatedAt: nowIso,
+            }).catch(() => {});
+          }
+        });
+      }
+    }
+
+    if (
+      schoolIdentity.logoDataUrl ||
+      schoolIdentity.name !== registeredName ||
+      schoolIdentity.subtitle !== 'Sistem Audio Sekolah Otomatis'
+    ) {
+      setSchoolIdentity({
+        name: registeredName,
+        subtitle: 'Sistem Audio Sekolah Otomatis',
+        logoDataUrl: null,
+      });
+    }
+
+    if (activeProfile === 'ujian' || activeProfile === 'ramadhan') {
+      setActiveProfile('reguler');
+    }
+
+    const downgradedAppearance = resolveEffectiveAppearance(appearance, false);
+    if (
+      downgradedAppearance.themeId !== appearance.themeId ||
+      downgradedAppearance.fontId !== appearance.fontId
+    ) {
+      setAppearance(downgradedAppearance);
+    }
+
+    const downgradedAudio = resolveEffectiveAudioSettings(audioSettings, false);
+    if (
+      downgradedAudio.openingChime !== audioSettings.openingChime ||
+      downgradedAudio.closingChime !== audioSettings.closingChime ||
+      downgradedAudio.voiceCharacter !== audioSettings.voiceCharacter ||
+      downgradedAudio.speechEnergy !== audioSettings.speechEnergy ||
+      downgradedAudio.languageMode !== audioSettings.languageMode ||
+      downgradedAudio.preferredVoiceIdUri !== audioSettings.preferredVoiceIdUri ||
+      downgradedAudio.preBellChime !== audioSettings.preBellChime ||
+      Boolean(downgradedAudio.preBellSpeakEnabled) !==
+        Boolean(audioSettings.preBellSpeakEnabled)
+    ) {
+      setAudioSettings(downgradedAudio);
+    }
+
+    const expiryKey = `${targetId}_${currentSchoolAccount.proExpiresAt || 'expired'}`;
+    if (autoExpiredHandledRef.current !== expiryKey) {
+      autoExpiredHandledRef.current = expiryKey;
+      recordSchoolActivity(
+        'identity_update',
+        'Masa aktif Mode Pro berakhir. Seluruh 13 fitur Pro & logo otomatis dinonaktifkan kembali ke Mode Reguler.'
+      );
+    }
+  }, [
+    isMasterAdmin,
+    authSession,
+    currentSchoolAccount,
+    nowMs,
+    schoolIdentity.logoDataUrl,
+    schoolIdentity.name,
+    schoolIdentity.subtitle,
+    activeProfile,
+    appearance,
+    audioSettings,
+    isOnline,
+    resolveActiveAppsScriptUrl,
+    recordSchoolActivity,
+  ]);
 
   const handleUpdateAudioSettings = useCallback(
     (next: AudioSettings) => {
@@ -2121,6 +2723,10 @@ export default function App() {
 
   const triggerPlayback = useCallback(
     async (request: PlaybackRequest) => {
+      if (request.source === 'paging' && !isMasterAdmin && !isProActive) {
+        setLockedFeatureModal('Studio Siaran Langsung');
+        return;
+      }
       setAudioError(null);
       await audioEngine.unlock();
       setAudioUnlocked(true);
@@ -2143,7 +2749,7 @@ export default function App() {
         },
       });
     },
-    [appendLog]
+    [appendLog, isMasterAdmin, isProActive]
   );
 
   // Web Worker precision 1-second ticker
@@ -2469,6 +3075,18 @@ export default function App() {
       ).length,
     [schoolAccounts, nowMs]
   );
+  const unreadSupportCount = useMemo(() => {
+    if (!authSession) return 0;
+    if (isMasterAdmin) {
+      return getUnreadCountForMaster(supportMessages);
+    }
+    return getUnreadCountForSchool(
+      supportMessages,
+      sanitizeSupportId(
+        authSession.schoolId || authSession.userId || authSession.username
+      )
+    );
+  }, [authSession, isMasterAdmin, supportMessages]);
 
   const visibleActivities = useMemo(() => {
     if (isMasterAdmin) return schoolActivities;
@@ -2482,7 +3100,7 @@ export default function App() {
       <>
         {showSplash && (
           <OpeningSplash
-            identity={schoolIdentity}
+            identity={effectiveIdentity}
             audioSettings={effectiveAudioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
             globalOpeningSound={openingSound}
@@ -2519,6 +3137,7 @@ export default function App() {
   const masterAllowedViews: AppView[] = [
     'dashboard',
     'pro',
+    'support',
     'history',
     'appearance',
     'backup',
@@ -2547,7 +3166,7 @@ export default function App() {
       <>
         {showSplash && (
           <OpeningSplash
-            identity={schoolIdentity}
+            identity={effectiveIdentity}
             audioSettings={effectiveAudioSettings}
             masterLogoDataUrl={masterLogoDataUrl}
             globalOpeningSound={openingSound}
@@ -2566,12 +3185,18 @@ export default function App() {
         )}
         <BelDisplayView
           now={now}
-          identity={schoolIdentity}
+          identity={effectiveIdentity}
           status={sessionStatus}
           todayItems={todayList}
           activeProfile={effectiveProfile}
           masterEnabled={masterEnabled}
           bellSoundMuted={Boolean(effectiveAudioSettings.bellSoundMuted)}
+          voiceAnnouncementMuted={Boolean(
+            effectiveAudioSettings.voiceAnnouncementMuted
+          )}
+          bellChimeScope={
+            effectiveAudioSettings.bellChimeScope ?? 'opening_and_closing'
+          }
           isProActive={isProActive}
           backgroundKeepaliveActive={backgroundKeepaliveActive}
           isOnline={isOnline}
@@ -2607,8 +3232,14 @@ export default function App() {
         : 'Jadwal & Studio Siaran'
       : effectiveView === 'pro'
       ? isMasterAdmin
-        ? 'Verifikasi & Aktivasi Mode Pro'
+        ? proSubView === 'pengaturan_pembayaran'
+          ? 'Pengaturan Harga & Metode Pembayaran Mode Pro'
+          : 'Verifikasi & Aktivasi Mode Pro'
         : 'Mode Pro & Pembayaran'
+      : effectiveView === 'support'
+      ? isMasterAdmin
+        ? 'Laporan Pelanggan · Chat Admin Sekolah'
+        : 'Hubungi Master Admin · Layanan Bantuan'
       : effectiveView === 'history'
       ? isMasterAdmin
         ? 'Riwayat Siaran, Aktivitas & Offline'
@@ -2644,6 +3275,10 @@ export default function App() {
     currentSubMenus = backupSubMenus;
     activeSubKey = effectiveBackupSub;
     onSelectSubKey = (id) => setBackupSubView(id as BackupSubView);
+  } else if (effectiveView === 'pro' && isMasterAdmin) {
+    currentSubMenus = getProSubMenus(isMasterAdmin);
+    activeSubKey = proSubView;
+    onSelectSubKey = (id) => setProSubView(id as ProSubView);
   }
 
   return (
@@ -2655,7 +3290,7 @@ export default function App() {
 
       {showSplash && (
         <OpeningSplash
-          identity={schoolIdentity}
+          identity={effectiveIdentity}
           audioSettings={effectiveAudioSettings}
           masterLogoDataUrl={masterLogoDataUrl}
           globalOpeningSound={openingSound}
@@ -2678,6 +3313,7 @@ export default function App() {
         session={authSession}
         pendingSchoolsCount={pendingSchoolsCount}
         pendingProCount={pendingProCount}
+        unreadSupportCount={unreadSupportCount}
         isProActive={isProActive}
         showAuthorCredit={showAuthorCredit}
         activeView={effectiveView}
@@ -2685,12 +3321,14 @@ export default function App() {
         audioSubView={audioSubView}
         historySubView={effectiveHistorySub}
         backupSubView={effectiveBackupSub}
+        proSubView={proSubView}
         onSelectView={handleSelectView}
         onSelectDashboardSub={setDashboardSubView}
         onSelectAudioSub={setAudioSubView}
         onSelectHistorySub={setHistorySubView}
         onSelectBackupSub={setBackupSubView}
-        identity={schoolIdentity}
+        onSelectProSub={setProSubView}
+        identity={effectiveIdentity}
         masterEnabled={masterEnabled}
         onToggleMaster={() => setMasterEnabled((v) => !v)}
         audioUnlocked={audioUnlocked}
@@ -2708,7 +3346,7 @@ export default function App() {
       {/* Right Column: Fixed Header/Sub-Menu + Independently Scrollable Page Viewport */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative z-10">
         {/* Top Bar Contract */}
-        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2.5 sm:py-4 flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+        <header className="shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2.5 sm:py-4 flex flex-wrap items-center justify-between gap-2 sm:gap-4 relative z-20">
           <div className="min-w-0">
             <h1 className="text-sm sm:text-xl font-bold text-slate-900 dark:text-white truncate">
               {viewTitle}
@@ -2721,6 +3359,20 @@ export default function App() {
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
                 Mode Offline
               </span>
+            )}
+
+            {isMasterAdmin && (
+              <MasterNotificationBar
+                schoolAccounts={schoolAccounts}
+                nowMs={nowMs}
+                isSyncing={registrySyncing}
+                onRefresh={() => void handleRefreshRegistry()}
+                onNavigateToRegistrations={() => handleSelectView('dashboard')}
+                onNavigateToProVerifications={() => {
+                  handleSelectView('pro');
+                  setProSubView('verifikasi');
+                }}
+              />
             )}
 
             {!isMasterAdmin && backgroundKeepaliveActive && (
@@ -2874,6 +3526,13 @@ export default function App() {
                     playbackStage={playbackStage}
                     playbackTitle={playbackTitle}
                     languageMode={effectiveAudioSettings.languageMode}
+                    bellSoundMuted={Boolean(effectiveAudioSettings.bellSoundMuted)}
+                    voiceAnnouncementMuted={Boolean(
+                      effectiveAudioSettings.voiceAnnouncementMuted
+                    )}
+                    bellChimeScope={
+                      effectiveAudioSettings.bellChimeScope ?? 'opening_and_closing'
+                    }
                     onEnterFullscreenDisplay={() => handleSelectView('display')}
                   />
 
@@ -2984,7 +3643,7 @@ export default function App() {
                 activeSubMenu={effectiveBackupSub}
                 session={authSession}
                 isProActive={isProActive}
-                identity={schoolIdentity}
+                identity={effectiveIdentity}
                 audioSettings={effectiveAudioSettings}
                 activeProfile={effectiveProfile}
                 schedules={activeSchedules}
@@ -3013,6 +3672,9 @@ export default function App() {
             {effectiveView === 'pro' && (
               <ProModePanel
                 isMasterAdmin={isMasterAdmin}
+                activeSubMenu={proSubView}
+                proBillingSettings={proBillingSettings}
+                onUpdateProBillingSettings={handleUpdateProBillingSettings}
                 currentSchoolAccount={currentSchoolAccount}
                 schoolAccounts={schoolAccounts}
                 isSyncing={registrySyncing}
@@ -3020,6 +3682,26 @@ export default function App() {
                 onSubmitPaymentProof={handleSubmitProPaymentProof}
                 onActivatePro={handleActivateProMode}
                 onDeactivatePro={handleDeactivateProMode}
+              />
+            )}
+
+            {effectiveView === 'support' && (
+              <SupportChatPanel
+                isMasterAdmin={isMasterAdmin}
+                session={authSession}
+                schoolAccounts={schoolAccounts}
+                messages={supportMessages}
+                selectedSchoolId={selectedSupportSchoolId}
+                onSelectSchoolId={setSelectedSupportSchoolId}
+                onSendMessage={handleSendSupportMessage}
+                onMarkThreadRead={handleMarkSupportRead}
+                isSyncing={supportSyncing}
+                onManualSync={() => handleSyncSupportMessages(false)}
+                onGoToSchoolRegistry={() => handleSelectView('dashboard')}
+                onGoToProVerification={() => {
+                  handleSelectView('pro');
+                  setProSubView('verifikasi');
+                }}
               />
             )}
           </div>
