@@ -35,6 +35,7 @@ import {
   isSchoolIdentityLocked,
 } from '../utils/proTierLogic';
 import { parseBackupPayload } from '../utils/scheduleLogic';
+import type { FirestoreLiveQuotaReport } from '../utils/firestoreQuotaGuard';
 import type { GlobalOpeningSoundConfig } from '../utils/storage';
 import { DatabaseSyncPanel } from './DatabaseSyncPanel';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -56,6 +57,8 @@ interface BackupAndIdentityPanelProps {
   syncConfig: SyncConfig;
   syncStatus: SyncStatusInfo;
   isOnline: boolean;
+  quotaReport: FirestoreLiveQuotaReport;
+  probingQuota?: boolean;
   onUpdateIdentity: (next: SchoolIdentity) => void;
   openingSound?: GlobalOpeningSoundConfig;
   onUpdateOpeningSound?: (next: GlobalOpeningSoundConfig) => void;
@@ -65,6 +68,8 @@ interface BackupAndIdentityPanelProps {
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   onPullFromAppsScript: () => void;
+  onRetryFirestoreQuota?: () => void;
+  onProbeFirestoreQuota?: () => void;
   onLockedFeature: (featureName: string) => void;
 }
 
@@ -99,6 +104,8 @@ export function BackupAndIdentityPanel({
   syncConfig,
   syncStatus,
   isOnline,
+  quotaReport,
+  probingQuota = false,
   onUpdateIdentity,
   openingSound,
   onUpdateOpeningSound,
@@ -108,6 +115,8 @@ export function BackupAndIdentityPanel({
   onSignInGoogle,
   onSignOutGoogle,
   onPullFromAppsScript,
+  onRetryFirestoreQuota,
+  onProbeFirestoreQuota,
   onLockedFeature,
 }: BackupAndIdentityPanelProps) {
   const isMasterAdmin = session.role === 'master_admin';
@@ -360,10 +369,14 @@ export function BackupAndIdentityPanel({
           syncConfig={syncConfig}
           syncStatus={syncStatus}
           isOnline={isOnline}
+          quotaReport={quotaReport}
+          probingQuota={probingQuota}
           onUpdateSyncConfig={onUpdateSyncConfig}
           onSignInGoogle={onSignInGoogle}
           onSignOutGoogle={onSignOutGoogle}
           onPullFromAppsScript={onPullFromAppsScript}
+          onRetryFirestoreQuota={onRetryFirestoreQuota}
+          onProbeFirestoreQuota={onProbeFirestoreQuota}
         />
       )}
 

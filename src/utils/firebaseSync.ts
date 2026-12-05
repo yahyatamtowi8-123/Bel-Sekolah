@@ -14,17 +14,18 @@ import {
 import {
   collection,
   deleteDoc,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   initializeFirestore,
   limit,
+  memoryLocalCache,
   onSnapshot,
   orderBy,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
@@ -64,6 +65,17 @@ import {
   sanitizeSupportId,
   sanitizeSupportMessage,
 } from './supportChatLogic';
+import {
+  buildFirestoreQuotaNotice,
+  classifyFirestoreQuotaMetric,
+  createQuotaCircuitBreaker,
+  extractErrorText,
+  getPacificDateKey,
+  hashPayloadFingerprint,
+  isFirestoreQuotaError,
+  type FirestoreLiveQuotaReport,
+  type QuotaMetricKind,
+} from './firestoreQuotaGuard';
 
 export enum OperationType {
   CREATE = 'create',
@@ -93,14 +105,15 @@ export interface FirestoreErrorInfo {
 
 const app = initializeApp(firebaseConfig);
 
+// Use memoryLocalCache because app state is already persisted reliably in
+// localStorage + Apps Script; persistentLocalCache replays failed write
+// mutations from IndexedDB across reloads and causes maximum-backoff loops.
 function createFirestoreInstance(): Firestore {
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -116,11 +129,284 @@ void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Fallback safely if storage is restricted
 });
 
+const QUOTA_BREAKER_KEY = `bel_sekolah_fs_quota_v1_${firebaseConfig.projectId}_${firebaseConfig.firestoreDatabaseId}`;
+const QUOTA_PROBE_SESSION_KEY = `bel_sekolah_fs_probe_v1_${firebaseConfig.projectId}_${firebaseConfig.firestoreDatabaseId}`;
+const quotaCircuitBreaker = createQuotaCircuitBreaker(
+  QUOTA_BREAKER_KEY,
+  typeof window !== 'undefined' ? window.localStorage : null
+);
+
+const syncedDocFingerprints = new Map<string, string>();
+const knownExistingDocPaths = new Set<string>();
+const quotaStatusListeners = new Set<
+  (blocked: boolean, notice: string | null) => void
+>();
+const quotaReportListeners = new Set<(report: FirestoreLiveQuotaReport) => void>();
+
+function readSessionWriteProbe(): { pacificDateKey: string; checkedAtIso: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(QUOTA_PROBE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      pacificDateKey?: string;
+      checkedAtIso?: string;
+    };
+    if (
+      parsed.pacificDateKey === getPacificDateKey() &&
+      typeof parsed.checkedAtIso === 'string'
+    ) {
+      return {
+        pacificDateKey: parsed.pacificDateKey,
+        checkedAtIso: parsed.checkedAtIso,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveSessionWriteProbe(checkedAtIso: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(
+      QUOTA_PROBE_SESSION_KEY,
+      JSON.stringify({
+        pacificDateKey: getPacificDateKey(),
+        checkedAtIso,
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function clearSessionWriteProbe(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(QUOTA_PROBE_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function getFirestoreQuotaNoticeMessage(metric: QuotaMetricKind = 'write'): string {
+  const activeState = quotaCircuitBreaker.getState();
+  const effectiveMetric = metric === 'unknown' ? activeState?.blockedMetric ?? 'write' : metric;
+  return buildFirestoreQuotaNotice(
+    firebaseConfig.projectId,
+    firebaseConfig.firestoreDatabaseId,
+    effectiveMetric
+  );
+}
+
+function buildInitialQuotaReport(): FirestoreLiveQuotaReport {
+  const blockedState = quotaCircuitBreaker.getState();
+  const pacificDateKey = getPacificDateKey();
+  if (blockedState) {
+    const isRead = blockedState.blockedMetric === 'read';
+    return {
+      overallStatus: isRead ? 'read_exhausted' : 'write_exhausted',
+      readStatus: isRead ? 'exhausted' : 'unverified',
+      writeStatus: isRead ? 'unverified' : 'exhausted',
+      realtimeStatus: isRead ? 'exhausted' : 'unverified',
+      checkedAtIso: new Date(blockedState.blockedAtMs).toISOString(),
+      lastWriteProbeIso: null,
+      pacificDateKey,
+      source: 'persisted_block',
+      detailMessage: getFirestoreQuotaNoticeMessage(blockedState.blockedMetric),
+    };
+  }
+  const sessionProbe = readSessionWriteProbe();
+  if (sessionProbe) {
+    return {
+      overallStatus: 'available',
+      readStatus: 'available',
+      writeStatus: 'available',
+      realtimeStatus: 'available',
+      checkedAtIso: sessionProbe.checkedAtIso,
+      lastWriteProbeIso: sessionProbe.checkedAtIso,
+      pacificDateKey,
+      source: 'server_probe',
+      detailMessage:
+        'Server Firebase merespons normal pada pengecekan sesi ini (kuota baca & tulis harian tersedia).',
+    };
+  }
+  return {
+    overallStatus: 'unverified',
+    readStatus: 'unverified',
+    writeStatus: 'unverified',
+    realtimeStatus: 'unverified',
+    checkedAtIso: null,
+    lastWriteProbeIso: null,
+    pacificDateKey,
+    source: 'idle',
+    detailMessage:
+      'Menunggu pengecekan langsung ke server Firebase untuk memverifikasi status kuota harian hari ini.',
+  };
+}
+
+let currentQuotaReport: FirestoreLiveQuotaReport = buildInitialQuotaReport();
+
+function publishQuotaReport(next: FirestoreLiveQuotaReport): FirestoreLiveQuotaReport {
+  currentQuotaReport = next;
+  quotaReportListeners.forEach((listener) => {
+    try {
+      listener(next);
+    } catch {
+      // ignore listener failure
+    }
+  });
+  return next;
+}
+
+export function getFirestoreQuotaReport(): FirestoreLiveQuotaReport {
+  const blockedState = quotaCircuitBreaker.getState();
+  if (!blockedState && (currentQuotaReport.overallStatus === 'write_exhausted' || currentQuotaReport.overallStatus === 'read_exhausted')) {
+    currentQuotaReport = buildInitialQuotaReport();
+  }
+  return currentQuotaReport;
+}
+
+export function subscribeFirestoreQuotaReport(
+  listener: (report: FirestoreLiveQuotaReport) => void
+): Unsubscribe {
+  quotaReportListeners.add(listener);
+  return () => {
+    quotaReportListeners.delete(listener);
+  };
+}
+
+export function isFirestoreQuotaBlocked(): boolean {
+  return quotaCircuitBreaker.isBlocked();
+}
+
+export function subscribeFirestoreQuotaStatus(
+  listener: (blocked: boolean, notice: string | null) => void
+): Unsubscribe {
+  quotaStatusListeners.add(listener);
+  return () => {
+    quotaStatusListeners.delete(listener);
+  };
+}
+
+function markFirestoreQuotaBlocked(
+  metricHint: QuotaMetricKind = 'write',
+  rawError?: unknown
+): void {
+  const detectedMetric = rawError ? classifyFirestoreQuotaMetric(rawError) : 'unknown';
+  const effectiveMetric: QuotaMetricKind =
+    detectedMetric !== 'unknown'
+      ? detectedMetric
+      : metricHint !== 'unknown'
+      ? metricHint
+      : 'write';
+
+  const prevState = quotaCircuitBreaker.getState();
+  const prevMetric = prevState?.blockedMetric;
+  quotaCircuitBreaker.trip(
+    Date.now(),
+    effectiveMetric,
+    rawError ? extractErrorText(rawError) : undefined
+  );
+  clearSessionWriteProbe();
+
+  // Immediately halt SDK write-stream backoff retries in the current session
+  void disableNetwork(db).catch(() => {});
+
+  const notice = getFirestoreQuotaNoticeMessage(effectiveMetric);
+  const nowIso = new Date().toISOString();
+  const isRead = effectiveMetric === 'read';
+  publishQuotaReport({
+    overallStatus: isRead ? 'read_exhausted' : 'write_exhausted',
+    readStatus: isRead
+      ? 'exhausted'
+      : currentQuotaReport.readStatus === 'available'
+      ? 'available'
+      : 'unverified',
+    writeStatus: isRead
+      ? currentQuotaReport.writeStatus === 'available'
+        ? 'available'
+        : 'unverified'
+      : 'exhausted',
+    realtimeStatus: isRead ? 'exhausted' : currentQuotaReport.realtimeStatus,
+    checkedAtIso: nowIso,
+    lastWriteProbeIso: isRead ? currentQuotaReport.lastWriteProbeIso : nowIso,
+    pacificDateKey: getPacificDateKey(),
+    source: 'runtime_error',
+    detailMessage: notice,
+  });
+
+  if (!prevState || prevMetric !== effectiveMetric) {
+    quotaStatusListeners.forEach((listener) => {
+      try {
+        listener(true, notice);
+      } catch {
+        // ignore listener failure
+      }
+    });
+  }
+}
+
+export async function resetFirestoreQuotaBlockAndReconnect(): Promise<void> {
+  quotaCircuitBreaker.clear();
+  clearSessionWriteProbe();
+  try {
+    await enableNetwork(db);
+  } catch {
+    // ignore network toggle failure
+  }
+  publishQuotaReport(buildInitialQuotaReport());
+  quotaStatusListeners.forEach((listener) => {
+    try {
+      listener(false, null);
+    } catch {
+      // ignore listener failure
+    }
+  });
+}
+
+function isNotFoundFirestoreError(error: unknown): boolean {
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code).toLowerCase()
+      : '';
+  return code === 'not-found' || msg.includes('not-found') || msg.includes('no document to update');
+}
+
+function isPermissionDeniedFirestoreError(error: unknown): boolean {
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code).toLowerCase()
+      : '';
+  return (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaError(error)) {
+    const inferredMetric: QuotaMetricKind =
+      operationType === OperationType.GET || operationType === OperationType.LIST
+        ? 'read'
+        : 'write';
+    const detected = classifyFirestoreQuotaMetric(error);
+    const effective = detected === 'unknown' ? inferredMetric : detected;
+    markFirestoreQuotaBlocked(effective, error);
+    throw new Error(getFirestoreQuotaNoticeMessage(effective));
+  }
+
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -143,9 +429,14 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaBlocked('read', error);
+      return;
+    }
     if (
       error instanceof Error &&
       error.message.includes('the client is offline')
@@ -157,10 +448,136 @@ export async function testConnection(): Promise<void> {
 
 void testConnection();
 
+export async function probeFirestoreLiveQuota(
+  uid: string | null,
+  options?: { checkWrite?: boolean; forceWriteProbe?: boolean }
+): Promise<FirestoreLiveQuotaReport> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return publishQuotaReport({
+      ...getFirestoreQuotaReport(),
+      overallStatus: 'offline',
+      checkedAtIso: new Date().toISOString(),
+      pacificDateKey: getPacificDateKey(),
+      detailMessage:
+        'Perangkat sedang offline. Pengecekan kuota langsung Firebase memerlukan koneksi internet.',
+    });
+  }
+
+  if (options?.forceWriteProbe) {
+    await resetFirestoreQuotaBlockAndReconnect();
+  } else if (isFirestoreQuotaBlocked()) {
+    return publishQuotaReport(buildInitialQuotaReport());
+  }
+
+  const nowIso = new Date().toISOString();
+  const pacificDateKey = getPacificDateKey();
+
+  // Step 1: Verify live Read access via public single-document appSettings/global
+  try {
+    await enableNetwork(db).catch(() => {});
+    await getDocFromServer(doc(db, 'appSettings', 'global'));
+  } catch (readErr) {
+    if (isFirestoreQuotaError(readErr)) {
+      markFirestoreQuotaBlocked('read', readErr);
+      return getFirestoreQuotaReport();
+    }
+    if (
+      readErr instanceof Error &&
+      readErr.message.toLowerCase().includes('offline')
+    ) {
+      return publishQuotaReport({
+        ...getFirestoreQuotaReport(),
+        overallStatus: 'offline',
+        checkedAtIso: nowIso,
+        pacificDateKey,
+        source: 'server_probe',
+        detailMessage: 'Server Firebase tidak terjangkau (periksa koneksi internet Anda).',
+      });
+    }
+  }
+
+  // Step 2: Verify live Write quota once per browser session (or when explicitly forced by user)
+  const existingSessionProbe = readSessionWriteProbe();
+  const shouldRunWriteProbe =
+    Boolean(options?.checkWrite && uid) &&
+    (Boolean(options?.forceWriteProbe) || !existingSessionProbe);
+
+  if (shouldRunWriteProbe && uid) {
+    try {
+      if (auth.currentUser) {
+        await auth.currentUser.getIdToken();
+      }
+      await setDoc(doc(db, 'quotaProbes', uid), {
+        ownerUid: uid,
+        checkedAt: serverTimestamp(),
+      });
+      const verifiedIso = new Date().toISOString();
+      saveSessionWriteProbe(verifiedIso);
+      return publishQuotaReport({
+        overallStatus: 'available',
+        readStatus: 'available',
+        writeStatus: 'available',
+        realtimeStatus: 'available',
+        checkedAtIso: verifiedIso,
+        lastWriteProbeIso: verifiedIso,
+        pacificDateKey,
+        source: 'server_probe',
+        detailMessage:
+          'Server Firebase merespons normal: Kuota Baca (50.000/hari) dan Kuota Tulis (40.000/hari) saat ini tersedia.',
+      });
+    } catch (writeErr) {
+      if (isFirestoreQuotaError(writeErr)) {
+        markFirestoreQuotaBlocked('write', writeErr);
+        return getFirestoreQuotaReport();
+      }
+      // Permission denied or network issue during probe does not mean quota is exhausted
+      return publishQuotaReport({
+        overallStatus: 'available',
+        readStatus: 'available',
+        writeStatus: existingSessionProbe ? 'available' : 'unverified',
+        realtimeStatus: 'available',
+        checkedAtIso: nowIso,
+        lastWriteProbeIso: existingSessionProbe?.checkedAtIso ?? null,
+        pacificDateKey,
+        source: 'server_probe',
+        detailMessage: isPermissionDeniedFirestoreError(writeErr)
+          ? 'Kuota Baca tersedia. Pastikan akun Master Admin sudah tertaut Google untuk verifikasi kuota tulis.'
+          : 'Kuota Baca tersedia dari server Firebase.',
+      });
+    }
+  }
+
+  return publishQuotaReport({
+    overallStatus: existingSessionProbe ? 'available' : 'available',
+    readStatus: 'available',
+    writeStatus: existingSessionProbe ? 'available' : 'unverified',
+    realtimeStatus: 'available',
+    checkedAtIso: nowIso,
+    lastWriteProbeIso: existingSessionProbe?.checkedAtIso ?? null,
+    pacificDateKey,
+    source: 'server_probe',
+    detailMessage: existingSessionProbe
+      ? 'Server Firebase merespons normal: Kuota Baca & Tulis terverifikasi tersedia pada sesi ini.'
+      : 'Kuota Baca server Firebase tersedia. Klik "Cek Status Kuota Live" setelah menautkan Google untuk menguji status tulis.',
+  });
+}
+
 export function subscribeAuthUser(
   callback: (user: User | null) => void
 ): Unsubscribe {
-  return onAuthStateChanged(auth, callback);
+  return onAuthStateChanged(auth, (user) => {
+    void (async () => {
+      try {
+        await auth.authStateReady();
+        if (user) {
+          await user.getIdToken();
+        }
+      } catch {
+        // Proceed with current user state even if network refresh is offline
+      }
+      callback(user);
+    })();
+  });
 }
 
 function isInsideIframe(): boolean {
@@ -335,6 +752,63 @@ export interface RemoteWorkspaceState {
   syncConfig?: Partial<SyncConfig>;
 }
 
+function buildWorkspaceDocCorePayload(
+  uid: string,
+  data: {
+    schoolIdentity: SchoolIdentity;
+    activeProfile: ScheduleProfileId;
+    masterEnabled: boolean;
+    audioSettings: AudioSettings;
+    syncConfig: SyncConfig;
+  }
+) {
+  return {
+    ownerUid: uid,
+    schoolName: clampString(data.schoolIdentity.name.trim(), 120) || 'Sekolah',
+    schoolSubtitle: clampString(data.schoolIdentity.subtitle, 160),
+    activeProfile: data.activeProfile,
+    masterEnabled: Boolean(data.masterEnabled),
+    audioSettings: sanitizeAudioSettingsForFirestore(data.audioSettings),
+    appsScriptUrl: clampString(data.syncConfig.appsScriptUrl.trim(), 400),
+    spreadsheetUrl: clampString(data.syncConfig.spreadsheetUrl.trim(), 400),
+    autoSyncEnabled: Boolean(data.syncConfig.autoSyncEnabled),
+  };
+}
+
+function seedRemoteWorkspaceFingerprint(
+  uid: string,
+  d: Record<string, unknown>
+): void {
+  const path = `schools/${uid}`;
+  knownExistingDocPaths.add(path);
+  const core = {
+    ownerUid: uid,
+    schoolName:
+      clampString(typeof d.schoolName === 'string' ? d.schoolName.trim() : '', 120) ||
+      'Sekolah',
+    schoolSubtitle: clampString(
+      typeof d.schoolSubtitle === 'string' ? d.schoolSubtitle : '',
+      160
+    ),
+    activeProfile: (d.activeProfile as ScheduleProfileId) || 'reguler',
+    masterEnabled: typeof d.masterEnabled === 'boolean' ? d.masterEnabled : true,
+    audioSettings: sanitizeAudioSettingsForFirestore(
+      (d.audioSettings ?? {}) as AudioSettings
+    ),
+    appsScriptUrl: clampString(
+      typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl.trim() : '',
+      400
+    ),
+    spreadsheetUrl: clampString(
+      typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl.trim() : '',
+      400
+    ),
+    autoSyncEnabled:
+      typeof d.autoSyncEnabled === 'boolean' ? d.autoSyncEnabled : true,
+  };
+  syncedDocFingerprints.set(path, hashPayloadFingerprint(core));
+}
+
 export async function pushSchoolWorkspaceToFirestore(
   uid: string,
   data: {
@@ -345,44 +819,52 @@ export async function pushSchoolWorkspaceToFirestore(
     syncConfig: SyncConfig;
   }
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
   const path = `schools/${uid}`;
   const ref = doc(db, 'schools', uid);
-  const sanitizedAudio = sanitizeAudioSettingsForFirestore(data.audioSettings);
-  const schoolName =
-    clampString(data.schoolIdentity.name.trim(), 120) || 'Sekolah';
-  const schoolSubtitle = clampString(data.schoolIdentity.subtitle, 160);
-  const appsScriptUrl = clampString(data.syncConfig.appsScriptUrl.trim(), 400);
-  const spreadsheetUrl = clampString(data.syncConfig.spreadsheetUrl.trim(), 400);
+  const corePayload = buildWorkspaceDocCorePayload(uid, data);
+  const fp = hashPayloadFingerprint(corePayload);
+
+  if (syncedDocFingerprints.get(path) === fp) {
+    return;
+  }
 
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
+    let exists = knownExistingDocPaths.has(path);
+    if (!exists) {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+      if (exists) knownExistingDocPaths.add(path);
+    }
+
+    if (!exists) {
       await setDoc(ref, {
-        ownerUid: uid,
-        schoolName,
-        schoolSubtitle,
-        activeProfile: data.activeProfile,
-        masterEnabled: Boolean(data.masterEnabled),
-        audioSettings: sanitizedAudio,
-        appsScriptUrl,
-        spreadsheetUrl,
-        autoSyncEnabled: Boolean(data.syncConfig.autoSyncEnabled),
+        ...corePayload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      knownExistingDocPaths.add(path);
     } else {
-      await updateDoc(ref, {
-        schoolName,
-        schoolSubtitle,
-        activeProfile: data.activeProfile,
-        masterEnabled: Boolean(data.masterEnabled),
-        audioSettings: sanitizedAudio,
-        appsScriptUrl,
-        spreadsheetUrl,
-        autoSyncEnabled: Boolean(data.syncConfig.autoSyncEnabled),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, {
+          ...corePayload,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        if (isNotFoundFirestoreError(updateErr)) {
+          await setDoc(ref, {
+            ...corePayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          knownExistingDocPaths.add(path);
+        } else {
+          throw updateErr;
+        }
+      }
     }
+    syncedDocFingerprints.set(path, fp);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -392,6 +874,8 @@ export async function pushProfileSchedulesToFirestore(
   uid: string,
   profileSchedules: ProfileSchedulesMap
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
   const profileKeys: Array<Exclude<ScheduleProfileId, 'libur'>> = [
     'reguler',
     'ujian',
@@ -399,12 +883,25 @@ export async function pushProfileSchedulesToFirestore(
   ];
 
   for (const profileId of profileKeys) {
+    if (isFirestoreQuotaBlocked()) return;
     const path = `schools/${uid}/profileSchedules/${profileId}`;
     const ref = doc(db, 'schools', uid, 'profileSchedules', profileId);
     const weekly = sanitizeWeeklyScheduleForFirestore(profileSchedules[profileId]);
+    const fp = hashPayloadFingerprint(weekly);
+
+    if (syncedDocFingerprints.get(path) === fp) {
+      continue;
+    }
+
     try {
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
+      let exists = knownExistingDocPaths.has(path);
+      if (!exists) {
+        const snap = await getDoc(ref);
+        exists = snap.exists();
+        if (exists) knownExistingDocPaths.add(path);
+      }
+
+      if (!exists) {
         await setDoc(ref, {
           ownerUid: uid,
           profileId,
@@ -412,12 +909,29 @@ export async function pushProfileSchedulesToFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        knownExistingDocPaths.add(path);
       } else {
-        await updateDoc(ref, {
-          ...weekly,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(ref, {
+            ...weekly,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (updateErr) {
+          if (isNotFoundFirestoreError(updateErr)) {
+            await setDoc(ref, {
+              ownerUid: uid,
+              profileId,
+              ...weekly,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            knownExistingDocPaths.add(path);
+          } else {
+            throw updateErr;
+          }
+        }
       }
+      syncedDocFingerprints.set(path, fp);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
@@ -428,18 +942,26 @@ export async function pushBroadcastLogToFirestore(
   uid: string,
   entry: BroadcastLogEntry
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schools/${uid}/broadcastLogs/${safeId}`;
+  const payload = {
+    ownerUid: uid,
+    timeLabel: clampString(entry.timeLabel, 12),
+    title: clampString(entry.title, 140) || 'Siaran Bel',
+    source: entry.source,
+    languageMode: entry.languageMode,
+    status: entry.status,
+  };
+  const fp = hashPayloadFingerprint(payload);
+  if (syncedDocFingerprints.get(path) === fp) return;
+
   try {
     await setDoc(doc(db, 'schools', uid, 'broadcastLogs', safeId), {
-      ownerUid: uid,
-      timeLabel: clampString(entry.timeLabel, 12),
-      title: clampString(entry.title, 140) || 'Siaran Bel',
-      source: entry.source,
-      languageMode: entry.languageMode,
-      status: entry.status,
+      ...payload,
       createdAt: serverTimestamp(),
     });
+    syncedDocFingerprints.set(path, fp);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -449,16 +971,24 @@ export async function pushCustomPresetToFirestore(
   uid: string,
   preset: CustomAnnouncementPreset
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   const safeId = preset.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schools/${uid}/customPresets/${safeId}`;
+  const payload = {
+    ownerUid: uid,
+    title: clampString(preset.title, 120) || 'Preset',
+    textId: clampString(preset.textId, 1000) || '-',
+    textEn: clampString(preset.textEn, 1000) || '-',
+  };
+  const fp = hashPayloadFingerprint(payload);
+  if (syncedDocFingerprints.get(path) === fp) return;
+
   try {
     await setDoc(doc(db, 'schools', uid, 'customPresets', safeId), {
-      ownerUid: uid,
-      title: clampString(preset.title, 120) || 'Preset',
-      textId: clampString(preset.textId, 1000) || '-',
-      textEn: clampString(preset.textEn, 1000) || '-',
+      ...payload,
       createdAt: serverTimestamp(),
     });
+    syncedDocFingerprints.set(path, fp);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -471,19 +1001,31 @@ export async function loadInitialCloudWorkspace(uid: string): Promise<{
   const schoolPath = `schools/${uid}`;
   let workspace: RemoteWorkspaceState | null = null;
   try {
-    const snap = await getDoc(doc(db, 'schools', uid));
+    if (auth.currentUser) {
+      await auth.currentUser.getIdToken();
+    }
+    const ref = doc(db, 'schools', uid);
+    const snap = await getDoc(ref).catch(async (firstErr) => {
+      if (auth.currentUser && isPermissionDeniedFirestoreError(firstErr)) {
+        await auth.currentUser.getIdToken(true);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return getDoc(ref);
+      }
+      throw firstErr;
+    });
     if (snap.exists()) {
-      const d = snap.data();
+      const d = snap.data() as Record<string, unknown>;
+      seedRemoteWorkspaceFingerprint(uid, d);
       workspace = {
         schoolIdentity: {
           name: typeof d.schoolName === 'string' ? d.schoolName : undefined,
           subtitle:
             typeof d.schoolSubtitle === 'string' ? d.schoolSubtitle : undefined,
         },
-        activeProfile: d.activeProfile,
+        activeProfile: d.activeProfile as ScheduleProfileId,
         masterEnabled:
           typeof d.masterEnabled === 'boolean' ? d.masterEnabled : undefined,
-        audioSettings: d.audioSettings,
+        audioSettings: d.audioSettings as Partial<AudioSettings>,
         syncConfig: {
           appsScriptUrl:
             typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : '',
@@ -501,14 +1043,20 @@ export async function loadInitialCloudWorkspace(uid: string): Promise<{
   const profileSchedules: Partial<ProfileSchedulesMap> = {};
   const schedPath = `schools/${uid}/profileSchedules`;
   try {
-    const snaps = await getDocs(
-      collection(db, 'schools', uid, 'profileSchedules')
-    );
+    const colRef = collection(db, 'schools', uid, 'profileSchedules');
+    const snaps = await getDocs(colRef).catch(async (firstErr) => {
+      if (auth.currentUser && isPermissionDeniedFirestoreError(firstErr)) {
+        await auth.currentUser.getIdToken(true);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return getDocs(colRef);
+      }
+      throw firstErr;
+    });
     snaps.forEach((docSnap) => {
       const id = docSnap.id as Exclude<ScheduleProfileId, 'libur'>;
       if (id === 'reguler' || id === 'ujian' || id === 'ramadhan') {
         const d = docSnap.data();
-        profileSchedules[id] = {
+        const weekly: WeeklySchedule = {
           senin: Array.isArray(d.senin) ? d.senin : [],
           selasa: Array.isArray(d.selasa) ? d.selasa : [],
           rabu: Array.isArray(d.rabu) ? d.rabu : [],
@@ -516,6 +1064,13 @@ export async function loadInitialCloudWorkspace(uid: string): Promise<{
           jumat: Array.isArray(d.jumat) ? d.jumat : [],
           sabtu: Array.isArray(d.sabtu) ? d.sabtu : [],
         };
+        profileSchedules[id] = weekly;
+        const pPath = `schools/${uid}/profileSchedules/${id}`;
+        knownExistingDocPaths.add(pPath);
+        syncedDocFingerprints.set(
+          pPath,
+          hashPayloadFingerprint(sanitizeWeeklyScheduleForFirestore(weekly))
+        );
       }
     });
   } catch (error) {
@@ -536,17 +1091,18 @@ export function subscribeSchoolWorkspace(
     (snap) => {
       if (!snap.exists()) return;
       if (snap.metadata.hasPendingWrites) return;
-      const d = snap.data();
+      const d = snap.data() as Record<string, unknown>;
+      seedRemoteWorkspaceFingerprint(uid, d);
       onWorkspaceUpdate({
         schoolIdentity: {
           name: typeof d.schoolName === 'string' ? d.schoolName : undefined,
           subtitle:
             typeof d.schoolSubtitle === 'string' ? d.schoolSubtitle : undefined,
         },
-        activeProfile: d.activeProfile,
+        activeProfile: d.activeProfile as ScheduleProfileId,
         masterEnabled:
           typeof d.masterEnabled === 'boolean' ? d.masterEnabled : undefined,
-        audioSettings: d.audioSettings,
+        audioSettings: d.audioSettings as Partial<AudioSettings>,
         syncConfig: {
           appsScriptUrl:
             typeof d.appsScriptUrl === 'string' ? d.appsScriptUrl : '',
@@ -583,6 +1139,8 @@ function toIsoStringSafe(value: unknown, fallback: string): string {
 export async function pushSchoolAuthLookupEntries(
   account: SchoolAccount
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
   const safeSchoolId = account.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const cleanUsername = normalizeUsernameSlug(account.username).slice(0, 40);
   if (cleanUsername.length < 3 || !account.passwordHash) return;
@@ -595,26 +1153,35 @@ export async function pushSchoolAuthLookupEntries(
   }
 
   for (const key of lookupKeys) {
+    if (isFirestoreQuotaBlocked()) return;
     const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     const path = `schoolAuthLookup/${safeKey}`;
+    const corePayload = {
+      id: safeKey,
+      schoolId: safeSchoolId,
+      username: cleanUsername,
+      schoolName: clampString(account.schoolName, 140) || cleanUsername,
+      passwordHash: clampString(account.passwordHash, 200),
+      status: account.status,
+      role: 'school_admin' as const,
+      proStatus: account.proStatus ?? 'none',
+      proActivatedAt: account.proActivatedAt
+        ? clampString(account.proActivatedAt, 60)
+        : null,
+      proExpiresAt: account.proExpiresAt
+        ? clampString(account.proExpiresAt, 60)
+        : null,
+    };
+    const fp = hashPayloadFingerprint(corePayload);
+    if (syncedDocFingerprints.get(path) === fp) {
+      continue;
+    }
     try {
       await setDoc(doc(db, 'schoolAuthLookup', safeKey), {
-        id: safeKey,
-        schoolId: safeSchoolId,
-        username: cleanUsername,
-        schoolName: clampString(account.schoolName, 140) || cleanUsername,
-        passwordHash: clampString(account.passwordHash, 200),
-        status: account.status,
-        role: 'school_admin' as const,
-        proStatus: account.proStatus ?? 'none',
-        proActivatedAt: account.proActivatedAt
-          ? clampString(account.proActivatedAt, 60)
-          : null,
-        proExpiresAt: account.proExpiresAt
-          ? clampString(account.proExpiresAt, 60)
-          : null,
+        ...corePayload,
         updatedAt: serverTimestamp(),
       });
+      syncedDocFingerprints.set(path, fp);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
@@ -691,20 +1258,15 @@ export async function fetchSchoolAuthLookupFromFirestore(
   return null;
 }
 
-export async function pushSchoolAccountToFirestore(
-  account: SchoolAccount
-): Promise<void> {
+function buildSchoolAccountBasePayload(account: SchoolAccount) {
   const safeId = account.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  const path = `schoolAccounts/${safeId}`;
-  const ref = doc(db, 'schoolAccounts', safeId);
-
   const safeProofDataUrl =
     account.proPaymentProofDataUrl &&
     account.proPaymentProofDataUrl.length <= 450000
       ? account.proPaymentProofDataUrl
       : null;
 
-  const basePayload = {
+  return {
     id: safeId,
     username: clampString(account.username.trim().toLowerCase(), 40),
     schoolName: clampString(account.schoolName, 140),
@@ -747,21 +1309,64 @@ export async function pushSchoolAccountToFirestore(
           )
         : null,
   };
+}
+
+function seedSchoolAccountFingerprint(account: SchoolAccount): void {
+  const basePayload = buildSchoolAccountBasePayload(account);
+  const path = `schoolAccounts/${basePayload.id}`;
+  knownExistingDocPaths.add(path);
+  syncedDocFingerprints.set(path, hashPayloadFingerprint(basePayload));
+}
+
+export async function pushSchoolAccountToFirestore(
+  account: SchoolAccount
+): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
+  const basePayload = buildSchoolAccountBasePayload(account);
+  const safeId = basePayload.id;
+  const path = `schoolAccounts/${safeId}`;
+  const ref = doc(db, 'schoolAccounts', safeId);
+  const fp = hashPayloadFingerprint(basePayload);
 
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ...basePayload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        ...basePayload,
-        updatedAt: serverTimestamp(),
-      });
+    if (syncedDocFingerprints.get(path) !== fp) {
+      let exists = knownExistingDocPaths.has(path);
+      if (!exists) {
+        const snap = await getDoc(ref);
+        exists = snap.exists();
+        if (exists) knownExistingDocPaths.add(path);
+      }
+
+      if (!exists) {
+        await setDoc(ref, {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownExistingDocPaths.add(path);
+      } else {
+        try {
+          await updateDoc(ref, {
+            ...basePayload,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (updateErr) {
+          if (isNotFoundFirestoreError(updateErr)) {
+            await setDoc(ref, {
+              ...basePayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            knownExistingDocPaths.add(path);
+          } else {
+            throw updateErr;
+          }
+        }
+      }
+      syncedDocFingerprints.set(path, fp);
     }
+
     await pushSchoolAuthLookupEntries(account);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -772,6 +1377,7 @@ export async function syncSchoolAccountsToFirestore(
   accounts: SchoolAccount[]
 ): Promise<void> {
   for (const acc of accounts) {
+    if (isFirestoreQuotaBlocked()) return;
     await pushSchoolAccountToFirestore(acc);
   }
 }
@@ -866,7 +1472,10 @@ export async function loadSchoolAccountsFromFirestore(): Promise<
         docSnap.data() as Record<string, unknown>,
         nowIso
       );
-      if (mapped) list.push(mapped);
+      if (mapped) {
+        seedSchoolAccountFingerprint(mapped);
+        list.push(mapped);
+      }
     });
     return list;
   } catch (error) {
@@ -882,6 +1491,7 @@ export function subscribeSchoolAccountsFirestore(
   return onSnapshot(
     query(collection(db, 'schoolAccounts'), limit(100)),
     (snaps) => {
+      if (snaps.metadata.hasPendingWrites) return;
       const list: SchoolAccount[] = [];
       const nowIso = new Date().toISOString();
       snaps.forEach((docSnap) => {
@@ -890,7 +1500,10 @@ export function subscribeSchoolAccountsFirestore(
           docSnap.data() as Record<string, unknown>,
           nowIso
         );
-        if (mapped) list.push(mapped);
+        if (mapped) {
+          seedSchoolAccountFingerprint(mapped);
+          list.push(mapped);
+        }
       });
       onChange(list);
     },
@@ -908,23 +1521,26 @@ export async function deleteSchoolAccountFromFirestore(
   schoolId: string,
   account?: SchoolAccount
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   const safeId = schoolId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schoolAccounts/${safeId}`;
   try {
     await deleteDoc(doc(db, 'schoolAccounts', safeId));
+    knownExistingDocPaths.delete(path);
+    syncedDocFingerprints.delete(path);
     if (account) {
       const cleanUser = normalizeUsernameSlug(account.username).slice(0, 40);
       if (cleanUser.length >= 3) {
-        await deleteDoc(doc(db, 'schoolAuthLookup', `u_${cleanUser}`)).catch(
-          () => {}
-        );
+        const uKey = `u_${cleanUser}`;
+        syncedDocFingerprints.delete(`schoolAuthLookup/${uKey}`);
+        await deleteDoc(doc(db, 'schoolAuthLookup', uKey)).catch(() => {});
       }
       const cleanEmail = account.email.trim().toLowerCase();
       if (cleanEmail && cleanEmail.includes('@')) {
         const emailHash = await sha256Hex(cleanEmail);
-        await deleteDoc(
-          doc(db, 'schoolAuthLookup', `e_${emailHash.slice(0, 64)}`)
-        ).catch(() => {});
+        const eKey = `e_${emailHash.slice(0, 64)}`;
+        syncedDocFingerprints.delete(`schoolAuthLookup/${eKey}`);
+        await deleteDoc(doc(db, 'schoolAuthLookup', eKey)).catch(() => {});
       }
     }
   } catch (error) {
@@ -932,11 +1548,7 @@ export async function deleteSchoolAccountFromFirestore(
   }
 }
 
-export async function pushGlobalSettingsToFirestore(
-  settings: GlobalAppSettings,
-  updatedByEmail: string
-): Promise<void> {
-  const path = 'appSettings/global';
+function buildGlobalSettingsCorePayload(settings: Partial<GlobalAppSettings>) {
   const safeLogo =
     settings.masterLogoDataUrl &&
     settings.masterLogoDataUrl.length <= 180000
@@ -976,19 +1588,42 @@ export async function pushGlobalSettingsToFirestore(
     })),
   };
 
+  return {
+    showAuthorCredit:
+      typeof settings.showAuthorCredit === 'boolean'
+        ? settings.showAuthorCredit
+        : true,
+    masterLogoDataUrl: safeLogo,
+    openingSoundPreset: safeOpeningPreset,
+    openingSoundDataUrl: safeOpeningData,
+    openingSoundName: safeOpeningName,
+    appsScriptUrl: clampString((settings.appsScriptUrl ?? '').trim(), 400),
+    spreadsheetUrl: clampString((settings.spreadsheetUrl ?? '').trim(), 400),
+    proBillingSettings: safeProBillingSettings,
+  };
+}
+
+export async function pushGlobalSettingsToFirestore(
+  settings: GlobalAppSettings,
+  updatedByEmail: string
+): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
+  const path = 'appSettings/global';
+  const corePayload = buildGlobalSettingsCorePayload(settings);
+  const fp = hashPayloadFingerprint(corePayload);
+  if (syncedDocFingerprints.get(path) === fp) {
+    return;
+  }
+
   try {
     await setDoc(doc(db, 'appSettings', 'global'), {
-      showAuthorCredit: Boolean(settings.showAuthorCredit),
-      masterLogoDataUrl: safeLogo,
-      openingSoundPreset: safeOpeningPreset,
-      openingSoundDataUrl: safeOpeningData,
-      openingSoundName: safeOpeningName,
-      appsScriptUrl: clampString(settings.appsScriptUrl.trim(), 400),
-      spreadsheetUrl: clampString(settings.spreadsheetUrl.trim(), 400),
-      proBillingSettings: safeProBillingSettings,
+      ...corePayload,
       updatedBy: clampString(updatedByEmail || 'master_admin', 160),
       updatedAt: serverTimestamp(),
     });
+    syncedDocFingerprints.set(path, fp);
+    knownExistingDocPaths.add(path);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1044,7 +1679,13 @@ export async function fetchGlobalSettingsFromFirestore(): Promise<
     const ref = doc(db, 'appSettings', 'global');
     const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
     if (!snap.exists()) return null;
-    return mapGlobalSettingsDoc(snap.data() as Record<string, unknown>);
+    const mapped = mapGlobalSettingsDoc(snap.data() as Record<string, unknown>);
+    knownExistingDocPaths.add('appSettings/global');
+    syncedDocFingerprints.set(
+      'appSettings/global',
+      hashPayloadFingerprint(buildGlobalSettingsCorePayload(mapped))
+    );
+    return mapped;
   } catch {
     return null;
   }
@@ -1057,7 +1698,14 @@ export function subscribeGlobalSettings(
     doc(db, 'appSettings', 'global'),
     (snap) => {
       if (!snap.exists()) return;
-      onChange(mapGlobalSettingsDoc(snap.data() as Record<string, unknown>));
+      if (snap.metadata.hasPendingWrites) return;
+      const mapped = mapGlobalSettingsDoc(snap.data() as Record<string, unknown>);
+      knownExistingDocPaths.add('appSettings/global');
+      syncedDocFingerprints.set(
+        'appSettings/global',
+        hashPayloadFingerprint(buildGlobalSettingsCorePayload(mapped))
+      );
+      onChange(mapped);
     },
     () => {
       // Ignore quietly when offline
@@ -1068,20 +1716,28 @@ export function subscribeGlobalSettings(
 export async function pushSchoolActivityToFirestore(
   entry: SchoolActivityEntry
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `schoolActivities/${safeId}`;
+  const payload = {
+    id: safeId,
+    schoolId: clampString(entry.schoolId, 128) || 'unknown',
+    schoolName: clampString(entry.schoolName, 140) || 'Sekolah',
+    username: clampString(entry.username, 60) || 'admin',
+    actionType: entry.actionType,
+    description: clampString(entry.description, 500) || '-',
+    timeLabel: clampString(entry.timeLabel, 12) || '00:00:00',
+    timestamp: clampString(entry.timestamp, 40) || new Date().toISOString(),
+  };
+  const fp = hashPayloadFingerprint(payload);
+  if (syncedDocFingerprints.get(path) === fp) return;
+
   try {
     await setDoc(doc(db, 'schoolActivities', safeId), {
-      id: safeId,
-      schoolId: clampString(entry.schoolId, 128) || 'unknown',
-      schoolName: clampString(entry.schoolName, 140) || 'Sekolah',
-      username: clampString(entry.username, 60) || 'admin',
-      actionType: entry.actionType,
-      description: clampString(entry.description, 500) || '-',
-      timeLabel: clampString(entry.timeLabel, 12) || '00:00:00',
-      timestamp: clampString(entry.timestamp, 40) || new Date().toISOString(),
+      ...payload,
       createdAt: serverTimestamp(),
     });
+    syncedDocFingerprints.set(path, fp);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1092,7 +1748,13 @@ export async function loadSchoolActivitiesFromFirestore(): Promise<
 > {
   const path = 'schoolActivities';
   try {
-    const snaps = await getDocs(collection(db, 'schoolActivities'));
+    const snaps = await getDocs(
+      query(
+        collection(db, 'schoolActivities'),
+        orderBy('timestamp', 'desc'),
+        limit(50)
+      )
+    );
     const list: SchoolActivityEntry[] = [];
     snaps.forEach((docSnap) => {
       const d = docSnap.data();
@@ -1150,57 +1812,74 @@ function mapSupportMessageDoc(
 export async function pushSupportMessageToFirestore(
   message: SupportChatMessage
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
   const clean = sanitizeSupportMessage(message);
   if (!clean) return;
 
   const schoolId = sanitizeSupportId(clean.schoolId);
   const msgId = sanitizeSupportId(clean.id);
+  const threadPath = `supportThreads/${schoolId}`;
   const threadRef = doc(db, 'supportThreads', schoolId);
   const msgRef = doc(db, 'supportThreads', schoolId, 'messages', msgId);
   const path = `supportThreads/${schoolId}/messages/${msgId}`;
 
+  const msgPayload = {
+    id: msgId,
+    schoolId,
+    schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
+    schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+    senderRole: clean.senderRole,
+    senderName: clampString(clean.senderName, 140) || 'Admin',
+    category: clean.category,
+    text: clampString(clean.text, 1500),
+    readByMaster: Boolean(clean.readByMaster),
+    readBySchool: Boolean(clean.readBySchool),
+    createdAtIso: clampString(clean.createdAt, 40),
+  };
+  const fp = hashPayloadFingerprint(msgPayload);
+  if (syncedDocFingerprints.get(path) === fp) return;
+
   try {
-    const threadSnap = await getDoc(threadRef);
+    let threadExists = knownExistingDocPaths.has(threadPath);
+    if (!threadExists) {
+      const threadSnap = await getDoc(threadRef);
+      threadExists = threadSnap.exists();
+      if (threadExists) knownExistingDocPaths.add(threadPath);
+    }
+
     const batch = writeBatch(db);
 
-    if (!threadSnap.exists()) {
+    if (!threadExists) {
       batch.set(threadRef, {
         schoolId,
-        schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
-        schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+        schoolName: msgPayload.schoolName,
+        schoolUsername: msgPayload.schoolUsername,
         lastMessageText: clampString(clean.text, 240),
         lastSenderRole: clean.senderRole,
-        lastMessageAt: clampString(clean.createdAt, 40),
+        lastMessageAt: msgPayload.createdAtIso,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       batch.update(threadRef, {
-        schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
-        schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
+        schoolName: msgPayload.schoolName,
+        schoolUsername: msgPayload.schoolUsername,
         lastMessageText: clampString(clean.text, 240),
         lastSenderRole: clean.senderRole,
-        lastMessageAt: clampString(clean.createdAt, 40),
+        lastMessageAt: msgPayload.createdAtIso,
         updatedAt: serverTimestamp(),
       });
     }
 
     batch.set(msgRef, {
-      id: msgId,
-      schoolId,
-      schoolName: clampString(clean.schoolName, 140) || 'Sekolah',
-      schoolUsername: clampString(clean.schoolUsername, 60) || 'admin',
-      senderRole: clean.senderRole,
-      senderName: clampString(clean.senderName, 140) || 'Admin',
-      category: clean.category,
-      text: clampString(clean.text, 1500),
-      readByMaster: Boolean(clean.readByMaster),
-      readBySchool: Boolean(clean.readBySchool),
-      createdAtIso: clampString(clean.createdAt, 40),
+      ...msgPayload,
       createdAt: serverTimestamp(),
     });
 
     await batch.commit();
+    knownExistingDocPaths.add(threadPath);
+    syncedDocFingerprints.set(path, fp);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1211,6 +1890,7 @@ export async function markSupportMessagesReadInFirestore(
   readerRole: UserRole,
   messageIds: string[]
 ): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
   if (!schoolId || messageIds.length === 0) return;
   const safeSchoolId = sanitizeSupportId(schoolId);
   const path = `supportThreads/${safeSchoolId}/messages`;
@@ -1245,6 +1925,7 @@ export async function loadAllSupportMessagesFromFirestore(): Promise<
 
     await Promise.all(
       threadSnaps.docs.map(async (threadDoc) => {
+        knownExistingDocPaths.add(`supportThreads/${threadDoc.id}`);
         const msgSnaps = await getDocs(
           query(
             collection(db, 'supportThreads', threadDoc.id, 'messages'),
@@ -1277,6 +1958,10 @@ export function subscribeSupportThreadsFirestore(
   return onSnapshot(
     query(collection(db, 'supportThreads'), limit(60)),
     (snaps) => {
+      if (snaps.metadata.hasPendingWrites) return;
+      snaps.docs.forEach((d) =>
+        knownExistingDocPaths.add(`supportThreads/${d.id}`)
+      );
       onThreadsChanged(snaps.docs.map((d) => d.id));
     },
     (err) => {
@@ -1303,6 +1988,7 @@ export function subscribeThreadMessagesFirestore(
       limit(120)
     ),
     (snaps) => {
+      if (snaps.metadata.hasPendingWrites) return;
       const nowIso = new Date().toISOString();
       const list: SupportChatMessage[] = [];
       snaps.forEach((docSnap) => {

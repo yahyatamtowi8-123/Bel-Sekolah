@@ -76,11 +76,15 @@ import {
   deleteSchoolAccountFromFirestore,
   fetchGlobalSettingsFromFirestore,
   fetchSchoolAuthLookupFromFirestore,
+  getFirestoreQuotaNoticeMessage,
+  getFirestoreQuotaReport,
+  isFirestoreQuotaBlocked,
   loadAllSupportMessagesFromFirestore,
   loadInitialCloudWorkspace,
   loadSchoolAccountsFromFirestore,
   loadSchoolActivitiesFromFirestore,
   markSupportMessagesReadInFirestore,
+  probeFirestoreLiveQuota,
   pushBroadcastLogToFirestore,
   pushCustomPresetToFirestore,
   pushGlobalSettingsToFirestore,
@@ -89,16 +93,23 @@ import {
   pushSchoolActivityToFirestore,
   pushSchoolWorkspaceToFirestore,
   pushSupportMessageToFirestore,
+  resetFirestoreQuotaBlockAndReconnect,
   signInWithGoogleOnce,
   signOutFirebase,
   subscribeAuthUser,
+  subscribeFirestoreQuotaReport,
+  subscribeFirestoreQuotaStatus,
   subscribeGlobalSettings,
   subscribeSchoolAccountsFirestore,
   subscribeSchoolWorkspace,
   subscribeSupportThreadsFirestore,
   subscribeThreadMessagesFirestore,
-  syncSchoolAccountsToFirestore,
 } from './utils/firebaseSync';
+import {
+  buildSchoolAccountSyncSignature,
+  isFirestoreQuotaError,
+  type FirestoreLiveQuotaReport,
+} from './utils/firestoreQuotaGuard';
 import {
   broadcastRealtimeEvent,
   subscribeRealtimeChannel,
@@ -427,6 +438,10 @@ export default function App() {
     appsScriptError: null,
     pendingQueueCount: loadPendingAppsScriptPayload() ? 1 : 0,
   }));
+  const [quotaReport, setQuotaReport] = useState<FirestoreLiveQuotaReport>(() =>
+    getFirestoreQuotaReport()
+  );
+  const [probingQuota, setProbingQuota] = useState(false);
 
   const { isOnline, swReady } = useOnlineStatus();
   const wakeLock = useWakeLock();
@@ -857,7 +872,7 @@ export default function App() {
             }
             window.setTimeout(() => {
               suppressCloudPushRef.current = false;
-            }, 450);
+            }, 1700);
           }
         }
       } catch {
@@ -906,6 +921,62 @@ export default function App() {
     };
   }, [isOnline, authSession?.role, authSession?.username]);
 
+  // Surface Firestore quota-exceeded circuit breaker state cleanly in UI
+  useEffect(() => {
+    if (isFirestoreQuotaBlocked()) {
+      setSyncStatus((prev) => ({
+        ...prev,
+        firestoreState: 'error',
+        firestoreError: getFirestoreQuotaNoticeMessage(),
+      }));
+    }
+    const unsubQuotaStatus = subscribeFirestoreQuotaStatus((blocked, notice) => {
+      if (blocked && notice) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreState: 'error',
+          firestoreError: notice,
+        }));
+      } else if (!blocked) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreError: null,
+          firestoreState: firebaseUid ? 'synced' : 'needs_auth',
+        }));
+      }
+    });
+    const unsubQuotaReport = subscribeFirestoreQuotaReport((nextReport) => {
+      setQuotaReport(nextReport);
+    });
+    return () => {
+      unsubQuotaStatus();
+      unsubQuotaReport();
+    };
+  }, [firebaseUid]);
+
+  // Run a session-guarded live Firebase quota check when Master Admin opens Firebase & Spreadsheet
+  useEffect(() => {
+    if (
+      !isMasterAdmin ||
+      !isOnline ||
+      activeView !== 'backup' ||
+      backupSubView !== 'cloud_sync'
+    ) {
+      return;
+    }
+    let active = true;
+    setProbingQuota(true);
+    void probeFirestoreLiveQuota(firebaseUid, {
+      checkWrite: Boolean(firebaseUid),
+      forceWriteProbe: false,
+    }).finally(() => {
+      if (active) setProbingQuota(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isMasterAdmin, isOnline, activeView, backupSubView, firebaseUid]);
+
   // Firebase Auth & Master Admin Workspace Sync Listener
   useEffect(() => {
     let unsubWorkspace: (() => void) | null = null;
@@ -931,7 +1002,7 @@ export default function App() {
         setFirebaseUid(null);
         setSyncStatus((prev) => ({
           ...prev,
-          firestoreState: 'needs_auth',
+          firestoreState: isFirestoreQuotaBlocked() ? 'error' : 'needs_auth',
           firestoreUserEmail: null,
         }));
         return;
@@ -969,21 +1040,28 @@ export default function App() {
       }));
 
       try {
-        const [initial, remoteAccounts, remoteActivities, remoteSupportMsgs] =
-          await Promise.all([
-            loadInitialCloudWorkspace(user.uid),
-            loadSchoolAccountsFromFirestore().catch(() => []),
-            loadSchoolActivitiesFromFirestore().catch(() => []),
-            loadAllSupportMessagesFromFirestore().catch(() => []),
-          ]);
+        const [
+          initial,
+          remoteAccounts,
+          remoteActivities,
+          remoteSupportMsgs,
+          existingGlobal,
+        ] = await Promise.all([
+          loadInitialCloudWorkspace(user.uid),
+          loadSchoolAccountsFromFirestore().catch(() => []),
+          loadSchoolActivitiesFromFirestore().catch(() => []),
+          loadAllSupportMessagesFromFirestore().catch(() => []),
+          fetchGlobalSettingsFromFirestore().catch(() => null),
+        ]);
 
         if (remoteAccounts.length > 0) {
+          remoteAccounts.forEach((acc) => {
+            syncedSchoolSigsRef.current.set(
+              acc.id,
+              buildSchoolAccountSyncSignature(acc)
+            );
+          });
           setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccounts));
-        } else {
-          const localAccs = loadSchoolAccounts();
-          if (localAccs.length > 0) {
-            void syncSchoolAccountsToFirestore(localAccs).catch(() => {});
-          }
         }
 
         if (remoteActivities.length > 0) {
@@ -999,20 +1077,22 @@ export default function App() {
           );
         }
 
-        // Keep Firestore /appSettings/global synced with Master Admin settings for Netlify cross-device bootstrap
-        void pushGlobalSettingsToFirestore(
-          {
-            showAuthorCredit,
-            masterLogoDataUrl,
-            openingSoundPreset: openingSound.preset,
-            openingSoundDataUrl: openingSound.dataUrl,
-            openingSoundName: openingSound.name,
-            appsScriptUrl: syncConfig.appsScriptUrl,
-            spreadsheetUrl: syncConfig.spreadsheetUrl,
-            proBillingSettings,
-          },
-          'master_admin'
-        ).catch(() => {});
+        // Seed /appSettings/global ONLY on first-ever setup when it does not exist yet
+        if (!existingGlobal && !isFirestoreQuotaBlocked()) {
+          void pushGlobalSettingsToFirestore(
+            {
+              showAuthorCredit,
+              masterLogoDataUrl,
+              openingSoundPreset: openingSound.preset,
+              openingSoundDataUrl: openingSound.dataUrl,
+              openingSoundName: openingSound.name,
+              appsScriptUrl: syncConfig.appsScriptUrl,
+              spreadsheetUrl: syncConfig.spreadsheetUrl,
+              proBillingSettings,
+            },
+            'master_admin'
+          ).catch(() => {});
+        }
 
         if (initial.workspace) {
           suppressCloudPushRef.current = true;
@@ -1062,8 +1142,8 @@ export default function App() {
           }
           window.setTimeout(() => {
             suppressCloudPushRef.current = false;
-          }, 400);
-        } else {
+          }, 1700);
+        } else if (!isFirestoreQuotaBlocked()) {
           await pushSchoolWorkspaceToFirestore(user.uid, {
             schoolIdentity,
             activeProfile,
@@ -1077,8 +1157,11 @@ export default function App() {
         cloudHydratedRef.current = true;
         setSyncStatus((prev) => ({
           ...prev,
-          firestoreState: 'synced',
+          firestoreState: isFirestoreQuotaBlocked() ? 'error' : 'synced',
           firestoreLastSyncedAt: formatClock24(new Date()),
+          firestoreError: isFirestoreQuotaBlocked()
+            ? getFirestoreQuotaNoticeMessage()
+            : prev.firestoreError,
         }));
 
         unsubWorkspace = subscribeSchoolWorkspace(
@@ -1105,7 +1188,7 @@ export default function App() {
             }
             window.setTimeout(() => {
               suppressCloudPushRef.current = false;
-            }, 350);
+            }, 1700);
           },
           (err) => {
             setSyncStatus((prev) => ({
@@ -1115,11 +1198,26 @@ export default function App() {
             }));
           }
         );
-        unsubAccounts = subscribeSchoolAccountsFirestore((remoteAccs) => {
-          if (remoteAccs.length > 0) {
-            setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccs));
+        unsubAccounts = subscribeSchoolAccountsFirestore(
+          (remoteAccs) => {
+            if (remoteAccs.length > 0) {
+              remoteAccs.forEach((acc) => {
+                syncedSchoolSigsRef.current.set(
+                  acc.id,
+                  buildSchoolAccountSyncSignature(acc)
+                );
+              });
+              setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccs));
+            }
+          },
+          (err) => {
+            setSyncStatus((prev) => ({
+              ...prev,
+              firestoreState: 'error',
+              firestoreError: err.message,
+            }));
           }
-        });
+        );
 
         unsubSupportThreads = subscribeSupportThreadsFirestore(() => {
           void loadAllSupportMessagesFromFirestore()
@@ -1182,21 +1280,39 @@ export default function App() {
     selectedSupportSchoolId,
   ]);
 
-  // Keep Firestore schoolAccounts + schoolAuthLookup in sync whenever Master Admin has accounts loaded/changed
+  // Keep Firestore schoolAccounts + schoolAuthLookup in sync ONLY when business fields actually change
   useEffect(() => {
-    if (!isMasterAdmin || !firebaseUid || !isOnline || !syncConfig.autoSyncEnabled) {
+    if (
+      !isMasterAdmin ||
+      !firebaseUid ||
+      !isOnline ||
+      !syncConfig.autoSyncEnabled ||
+      isFirestoreQuotaBlocked()
+    ) {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (isFirestoreQuotaBlocked()) return;
       for (const acc of schoolAccounts) {
-        const sig = `${acc.username}|${acc.status}|${acc.passwordHash}|${acc.email}|${acc.schoolName}|${acc.proStatus ?? ''}|${acc.proActivatedAt ?? ''}|${acc.proExpiresAt ?? ''}|${acc.proRequestedAt ?? ''}|${Boolean(acc.proPaymentProofDataUrl)}|${acc.updatedAt}`;
+        const sig = buildSchoolAccountSyncSignature(acc);
         if (syncedSchoolSigsRef.current.get(acc.id) === sig) continue;
         syncedSchoolSigsRef.current.set(acc.id, sig);
-        void pushSchoolAccountToFirestore(acc).catch(() => {
-          syncedSchoolSigsRef.current.delete(acc.id);
+        void pushSchoolAccountToFirestore(acc).catch((err) => {
+          if (!isFirestoreQuotaError(err) && !isFirestoreQuotaBlocked()) {
+            syncedSchoolSigsRef.current.delete(acc.id);
+          } else {
+            setSyncStatus((prev) => ({
+              ...prev,
+              firestoreState: 'error',
+              firestoreError:
+                err instanceof Error
+                  ? err.message
+                  : getFirestoreQuotaNoticeMessage(),
+            }));
+          }
         });
       }
-    }, 650);
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [isMasterAdmin, firebaseUid, isOnline, syncConfig.autoSyncEnabled, schoolAccounts]);
 
@@ -1207,12 +1323,14 @@ export default function App() {
       !firebaseUid ||
       !cloudHydratedRef.current ||
       !syncConfig.autoSyncEnabled ||
-      suppressCloudPushRef.current
+      suppressCloudPushRef.current ||
+      isFirestoreQuotaBlocked()
     ) {
       return;
     }
 
     const timer = window.setTimeout(async () => {
+      if (isFirestoreQuotaBlocked()) return;
       setSyncStatus((prev) => ({
         ...prev,
         firestoreState: isOnline ? 'syncing' : 'offline_queued',
@@ -1226,12 +1344,14 @@ export default function App() {
           syncConfig,
         });
         await pushProfileSchedulesToFirestore(firebaseUid, profileSchedules);
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: isOnline ? 'synced' : 'offline_queued',
-          firestoreLastSyncedAt: formatClock24(new Date()),
-          firestoreError: null,
-        }));
+        if (!isFirestoreQuotaBlocked()) {
+          setSyncStatus((prev) => ({
+            ...prev,
+            firestoreState: isOnline ? 'synced' : 'offline_queued',
+            firestoreLastSyncedAt: formatClock24(new Date()),
+            firestoreError: null,
+          }));
+        }
       } catch (err) {
         setSyncStatus((prev) => ({
           ...prev,
@@ -1240,7 +1360,7 @@ export default function App() {
             err instanceof Error ? err.message : 'Gagal auto-sync Firestore.',
         }));
       }
-    }, 900);
+    }, 1500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -1437,6 +1557,65 @@ export default function App() {
   const handleSignOutGoogle = useCallback(async () => {
     await signOutFirebase();
   }, []);
+
+  const handleRetryFirestoreQuota = useCallback(async () => {
+    setSyncStatus((prev) => ({
+      ...prev,
+      firestoreState: 'syncing',
+      firestoreError: null,
+    }));
+    await resetFirestoreQuotaBlockAndReconnect();
+    if (firebaseUid && isMasterAdmin) {
+      try {
+        await loadSchoolAccountsFromFirestore();
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreState: 'synced',
+          firestoreLastSyncedAt: formatClock24(new Date()),
+          firestoreError: null,
+        }));
+      } catch (err) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreState: 'error',
+          firestoreError:
+            err instanceof Error
+              ? err.message
+              : getFirestoreQuotaNoticeMessage(),
+        }));
+      }
+    }
+  }, [firebaseUid, isMasterAdmin]);
+
+  const handleProbeFirestoreQuota = useCallback(async () => {
+    setProbingQuota(true);
+    try {
+      const report = await probeFirestoreLiveQuota(firebaseUid, {
+        checkWrite: Boolean(firebaseUid),
+        forceWriteProbe: true,
+      });
+      setQuotaReport(report);
+      if (
+        report.overallStatus === 'write_exhausted' ||
+        report.overallStatus === 'read_exhausted'
+      ) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreState: 'error',
+          firestoreError: report.detailMessage,
+        }));
+      } else if (report.overallStatus === 'available' && firebaseUid) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          firestoreState: 'synced',
+          firestoreError: null,
+          firestoreLastSyncedAt: formatClock24(new Date()),
+        }));
+      }
+    } finally {
+      setProbingQuota(false);
+    }
+  }, [firebaseUid]);
 
   const handlePullFromAppsScript = useCallback(async () => {
     if (!isValidAppsScriptUrl(syncConfig.appsScriptUrl)) return;
@@ -1676,6 +1855,12 @@ export default function App() {
           loadSchoolAccountsFromFirestore().catch(() => []),
           loadSchoolActivitiesFromFirestore().catch(() => []),
         ]);
+        fsAccounts.forEach((acc) => {
+          syncedSchoolSigsRef.current.set(
+            acc.id,
+            buildSchoolAccountSyncSignature(acc)
+          );
+        });
         merged = mergeSchoolAccounts(merged, fsAccounts);
         mergedActs = mergeSchoolActivities(mergedActs, fsActs);
       }
@@ -1709,13 +1894,10 @@ export default function App() {
       }
       setSchoolAccounts(merged);
       setSchoolActivities(mergedActs);
-      if (firebaseUid && isMasterAdmin && merged.length > 0) {
-        void syncSchoolAccountsToFirestore(merged).catch(() => {});
-      }
     } finally {
       setRegistrySyncing(false);
     }
-  }, [firebaseUid, isMasterAdmin, isOnline, resolveActiveAppsScriptUrl]);
+  }, [firebaseUid, isMasterAdmin, isOnline, resolveActiveAppsScriptUrl, authSession?.role, authSession?.username]);
 
   const handleUpdateSchoolStatus = useCallback(
     (schoolId: string, nextStatus: SchoolApprovalStatus) => {
@@ -1968,7 +2150,7 @@ export default function App() {
       try {
         let merged = loadSupportMessages();
 
-        if (isMasterAdmin && firebaseUid && isOnline) {
+        if (!silent && isMasterAdmin && firebaseUid && isOnline) {
           const fsMsgs = await loadAllSupportMessagesFromFirestore().catch(
             () => []
           );
@@ -1989,12 +2171,14 @@ export default function App() {
           ).catch(() => ({ ok: false, messages: [] as SupportChatMessage[] }));
           if (sheetRes.ok && sheetRes.messages.length > 0) {
             merged = mergeSupportMessages(merged, sheetRes.messages);
-            if (isMasterAdmin && firebaseUid) {
+            if (isMasterAdmin && firebaseUid && !isFirestoreQuotaBlocked()) {
               for (const m of sheetRes.messages) {
                 if (!syncedSupportMsgIdsRef.current.has(m.id)) {
                   syncedSupportMsgIdsRef.current.add(m.id);
                   void pushSupportMessageToFirestore(m).catch(() => {
-                    syncedSupportMsgIdsRef.current.delete(m.id);
+                    if (!isFirestoreQuotaBlocked()) {
+                      syncedSupportMsgIdsRef.current.delete(m.id);
+                    }
                   });
                 }
               }
@@ -3654,6 +3838,8 @@ export default function App() {
                 syncConfig={syncConfig}
                 syncStatus={syncStatus}
                 isOnline={isOnline}
+                quotaReport={quotaReport}
+                probingQuota={probingQuota}
                 onUpdateIdentity={handleUpdateIdentity}
                 openingSound={openingSound}
                 onUpdateOpeningSound={handleUpdateOpeningSound}
@@ -3663,6 +3849,8 @@ export default function App() {
                 onSignInGoogle={() => void handleSignInGoogle()}
                 onSignOutGoogle={() => void handleSignOutGoogle()}
                 onPullFromAppsScript={() => void handlePullFromAppsScript()}
+                onRetryFirestoreQuota={() => void handleRetryFirestoreQuota()}
+                onProbeFirestoreQuota={() => void handleProbeFirestoreQuota()}
                 onLockedFeature={(featureName) =>
                   setLockedFeatureModal(featureName)
                 }

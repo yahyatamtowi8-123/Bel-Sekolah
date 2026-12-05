@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertCircle,
   Check,
   CheckCircle2,
+  Clock,
   Cloud,
   Code2,
   Copy,
@@ -11,7 +14,7 @@ import {
   LogIn,
   LogOut,
   RefreshCw,
-  AlertCircle,
+  ShieldAlert,
   WifiOff,
 } from 'lucide-react';
 import type {
@@ -23,15 +26,27 @@ import {
   generateSchoolBellAppsScriptCode,
   isValidAppsScriptUrl,
 } from '../utils/appsScriptSync';
+import {
+  FIRESTORE_FREE_TIER_LIMITS,
+  buildFirestoreConsoleUpgradeUrl,
+  buildFirestoreConsoleUsageUrl,
+  formatPacificResetCountdown,
+  type FirestoreLiveQuotaReport,
+  type FirestoreQuotaMetricStatus,
+} from '../utils/firestoreQuotaGuard';
 
 interface DatabaseSyncPanelProps {
   syncConfig: SyncConfig;
   syncStatus: SyncStatusInfo;
   isOnline: boolean;
+  quotaReport: FirestoreLiveQuotaReport;
+  probingQuota?: boolean;
   onUpdateSyncConfig: (next: SyncConfig) => void;
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   onPullFromAppsScript: () => void;
+  onRetryFirestoreQuota?: () => void;
+  onProbeFirestoreQuota?: () => void;
 }
 
 function getSyncBadge(state: CloudSyncState) {
@@ -69,17 +84,58 @@ function getSyncBadge(state: CloudSyncState) {
   }
 }
 
+function renderQuotaMetricBadge(
+  status: FirestoreQuotaMetricStatus,
+  exhaustedText: string
+) {
+  if (status === 'exhausted') {
+    return {
+      text: exhaustedText,
+      className:
+        'bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-200 border-red-300 dark:border-red-800',
+    };
+  }
+  if (status === 'available') {
+    return {
+      text: 'Tersedia (Server Normal)',
+      className:
+        'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  return {
+    text: 'Belum Diverifikasi',
+    className:
+      'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+  };
+}
+
 export function DatabaseSyncPanel({
   syncConfig,
   syncStatus,
   isOnline,
+  quotaReport,
+  probingQuota = false,
   onUpdateSyncConfig,
   onSignInGoogle,
   onSignOutGoogle,
   onPullFromAppsScript,
+  onRetryFirestoreQuota,
+  onProbeFirestoreQuota,
 }: DatabaseSyncPanelProps) {
   const [showScriptCode, setShowScriptCode] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const resetCountdown = formatPacificResetCountdown(nowMs);
+  const consoleUsageUrl = buildFirestoreConsoleUsageUrl();
+  const consoleUpgradeUrl = buildFirestoreConsoleUpgradeUrl();
 
   const firestoreBadge = getSyncBadge(syncStatus.firestoreState);
   const appsScriptBadge = getSyncBadge(syncStatus.appsScriptState);
@@ -87,6 +143,66 @@ export function DatabaseSyncPanel({
   const urlValid =
     !syncConfig.appsScriptUrl.trim() ||
     isValidAppsScriptUrl(syncConfig.appsScriptUrl);
+
+  const isExhausted =
+    quotaReport.overallStatus === 'write_exhausted' ||
+    quotaReport.overallStatus === 'read_exhausted';
+
+  const overallBadge = (() => {
+    switch (quotaReport.overallStatus) {
+      case 'write_exhausted':
+        return {
+          text: 'KUOTA TULIS HABIS (40.000 / 40.000)',
+          className:
+            'bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-200 border-red-300 dark:border-red-800',
+        };
+      case 'read_exhausted':
+        return {
+          text: 'KUOTA BACA HABIS (50.000 / 50.000)',
+          className:
+            'bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-200 border-red-300 dark:border-red-800',
+        };
+      case 'offline':
+        return {
+          text: 'Perangkat Offline',
+          className:
+            'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+        };
+      case 'available':
+        return {
+          text: 'Kuota Server Normal / Tersedia',
+          className:
+            'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        };
+      default:
+        return {
+          text: 'Siap Diperiksa Live',
+          className:
+            'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+        };
+    }
+  })();
+
+  const readBadge = renderQuotaMetricBadge(
+    quotaReport.readStatus,
+    'HABIS (50.000/50.000)'
+  );
+  const writeBadge = renderQuotaMetricBadge(
+    quotaReport.writeStatus,
+    'HABIS (40.000/40.000)'
+  );
+  const realtimeBadge = renderQuotaMetricBadge(
+    isExhausted ? 'exhausted' : quotaReport.realtimeStatus,
+    'Dihentikan Sementara'
+  );
+
+  const formattedCheckedAt = quotaReport.checkedAtIso
+    ? new Date(quotaReport.checkedAtIso).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
 
   const handleCopyScript = async () => {
     try {
@@ -141,6 +257,213 @@ export function DatabaseSyncPanel({
         </div>
       )}
 
+      {/* Realtime Firebase Daily Quota Monitor */}
+      <section
+        aria-label="Info Penggunaan Kuota Harian Firebase Realtime"
+        data-testid="firebase-quota-info-section"
+        className={`rounded-xl bg-white dark:bg-slate-900 border p-5 space-y-4 ${
+          isExhausted
+            ? 'border-red-300 dark:border-red-800'
+            : 'border-slate-200 dark:border-slate-800'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div
+              className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                isExhausted
+                  ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800'
+                  : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
+              }`}
+            >
+              {isExhausted ? (
+                <ShieldAlert
+                  className="h-5 w-5 text-red-700 dark:text-red-400"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Activity
+                  className="h-5 w-5 text-emerald-700 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Info Penggunaan Kuota Harian Firebase Realtime
+                </h3>
+                <span
+                  data-testid="firestore-quota-status-badge"
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${overallBadge.className}`}
+                >
+                  {overallBadge.text}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Proyek <code className="font-mono font-semibold">vital-oasis-xg33w</code> · Paket Firestore Enterprise Gratis (Spark). Status diverifikasi langsung ke server Firebase agar konsisten di semua perangkat.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onProbeFirestoreQuota && (
+              <button
+                type="button"
+                data-testid="check-live-quota-btn"
+                disabled={probingQuota}
+                onClick={onProbeFirestoreQuota}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${probingQuota ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {probingQuota ? 'Memeriksa Server...' : 'Cek Status Kuota Live'}
+              </button>
+            )}
+            <a
+              href={consoleUsageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="firebase-console-usage-link"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 dark:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white dark:text-slate-950 hover:bg-blue-800 dark:hover:bg-sky-400 transition-colors"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              Buka Grafik Kuota Akun Firebase
+            </a>
+          </div>
+        </div>
+
+        {isExhausted && (
+          <div
+            data-testid="quota-exhausted-alert"
+            className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-900 dark:text-red-200 space-y-2"
+          >
+            <div className="font-bold flex items-center gap-1.5">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                Status Akun Firebase Saat Ini: KUOTA HARIAN TELAH HABIS
+              </span>
+            </div>
+            <p className="leading-relaxed">{quotaReport.detailMessage}</p>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <a
+                href={consoleUpgradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-800 dark:text-red-200 hover:bg-red-100/60"
+              >
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                Upgrade / Kelola Paket Database
+              </a>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Unit Baca (Reads)
+              </span>
+              <span
+                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${readBadge.className}`}
+              >
+                {readBadge.text}
+              </span>
+            </div>
+            <div className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
+              {FIRESTORE_FREE_TIER_LIMITS.dailyReadUnits.toLocaleString('id-ID')}{' '}
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                unit / hari
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Batas gratis {FIRESTORE_FREE_TIER_LIMITS.readUnitSizeKiB} KiB per baca dokumen atau pemindaian indeks.
+            </p>
+          </div>
+
+          <div
+            className={`rounded-lg border p-3.5 space-y-2 ${
+              quotaReport.writeStatus === 'exhausted'
+                ? 'border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/40'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Unit Tulis &amp; Hapus (Writes)
+              </span>
+              <span
+                data-testid="firestore-write-quota-badge"
+                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${writeBadge.className}`}
+              >
+                {writeBadge.text}
+              </span>
+            </div>
+            <div className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
+              {FIRESTORE_FREE_TIER_LIMITS.dailyWriteUnits.toLocaleString('id-ID')}{' '}
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                unit / hari
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Batas gratis {FIRESTORE_FREE_TIER_LIMITS.writeUnitSizeKiB} KiB per simpan/ubah/hapus dokumen terindeks.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Update Realtime (Listener)
+              </span>
+              <span
+                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${realtimeBadge.className}`}
+              >
+                {realtimeBadge.text}
+              </span>
+            </div>
+            <div className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
+              {FIRESTORE_FREE_TIER_LIMITS.dailyRealtimeUpdateUnits.toLocaleString(
+                'id-ID'
+              )}{' '}
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                unit / hari
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Batas gratis {FIRESTORE_FREE_TIER_LIMITS.realtimeUnitSizeKiB} KiB per dorongan pembaruan snapshot.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+          <div className="flex items-center gap-1.5 font-medium">
+            <Clock className="h-3.5 w-3.5 text-blue-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
+            <span>
+              Reset kuota otomatis dalam{' '}
+              <strong
+                data-testid="pacific-reset-countdown"
+                className="font-mono text-slate-900 dark:text-slate-100"
+              >
+                {resetCountdown.formatted}
+              </strong>{' '}
+              (00:00 Pacific / ~{resetCountdown.wibResetClock})
+            </span>
+          </div>
+          <div>
+            {formattedCheckedAt
+              ? `Terakhir diperiksa server: ${formattedCheckedAt} · Tanggal Kuota: ${quotaReport.pacificDateKey}`
+              : `Tanggal Kuota Aktif: ${quotaReport.pacificDateKey}`}
+          </div>
+        </div>
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          Keterangan: Firebase SDK Web tidak menyediakan angka historis penggunaan akun secara mentah di browser tanpa akses Google Cloud Monitoring; status di atas mengecek langsung respons server akun Anda (dan otomatis menandai <strong>KUOTA HABIS</strong> jika limit server tercapai), sedangkan rincian grafik unit harian dapat dilihat langsung melalui tombol <strong>Buka Grafik Kuota Akun Firebase</strong>.
+        </p>
+      </section>
+
       {/* Dual Database Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Card 1: Firebase Firestore */}
@@ -157,7 +480,7 @@ export function DatabaseSyncPanel({
                     1. Firebase Cloud Firestore
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Real-time cloud sync + cache offline IndexedDB permanen
+                    Real-time cloud sync + proteksi kuota &amp; cadangan lokal otomatis
                   </p>
                 </div>
               </div>
@@ -187,9 +510,38 @@ export function DatabaseSyncPanel({
             )}
 
             {syncStatus.firestoreError && (
-              <div className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{syncStatus.firestoreError}</span>
+              <div
+                data-testid="firestore-error-banner"
+                className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-200 space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span className="break-words">{syncStatus.firestoreError}</span>
+                </div>
+                {(syncStatus.firestoreError.toLowerCase().includes('kuota') ||
+                  syncStatus.firestoreError.toLowerCase().includes('quota')) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 pl-6">
+                    <a
+                      href="https://console.firebase.google.com/project/vital-oasis-xg33w/firestore/databases/ai-studio-belsekolahotomat-ca639b04-0cee-4136-8248-a7f32229d81a/data?openUpgradeDialog=true"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-800 dark:text-red-200 hover:bg-red-100/60 dark:hover:bg-red-900/40"
+                    >
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      Buka Firebase Database
+                    </a>
+                    {onRetryFirestoreQuota && (
+                      <button
+                        type="button"
+                        onClick={onRetryFirestoreQuota}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        Coba Hubungkan Ulang
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -365,6 +365,24 @@
         "createdAtIso",
         "createdAt"
       ]
+    },
+    "QuotaProbeDoc": {
+      "title": "QuotaProbeDoc",
+      "description": "Lightweight server heartbeat probe used by Master Admin to verify live Firestore write quota availability.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "checkedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "checkedAt"]
     }
   },
   "firestore": {
@@ -407,6 +425,10 @@
     "/supportThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportMessage" },
       "description": "Realtime support chat messages inside a school support thread."
+    },
+    "/quotaProbes/{probeUid}": {
+      "schema": { "$ref": "#/entities/QuotaProbeDoc" },
+      "description": "Lightweight owner/admin probe document to verify live Firestore write quota health independently of parent school document existence."
     }
   }
 }

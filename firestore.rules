@@ -30,7 +30,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'yahya.tamtowi@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email.lower() == 'yahya.tamtowi@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -801,6 +801,36 @@ service cloud.firestore {
 
         allow delete: if isValidId(threadId) && isValidId(messageId) && isAdmin();
       }
+    }
+
+    function isValidQuotaProbe(data, probeUid) {
+      return data.keys().hasAll(['ownerUid', 'checkedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'checkedAt']) &&
+        data.ownerUid is string &&
+        data.ownerUid == probeUid &&
+        isValidId(data.ownerUid) &&
+        data.checkedAt is timestamp;
+    }
+
+    match /quotaProbes/{probeUid} {
+      allow get: if isValidId(probeUid) && (isOwner(probeUid) || isAdmin());
+      allow list: if isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(probeUid) &&
+        isVerified() &&
+        isValidQuotaProbe(incoming(), probeUid) &&
+        (isOwner(probeUid) || isAdmin()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().checkedAt == request.time;
+
+      allow update: if isValidId(probeUid) &&
+        isVerified() &&
+        isValidQuotaProbe(incoming(), probeUid) &&
+        (isOwner(probeUid) || isAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().checkedAt == request.time;
+
+      allow delete: if isValidId(probeUid) && (isOwner(probeUid) || isAdmin());
     }
   }
 }
