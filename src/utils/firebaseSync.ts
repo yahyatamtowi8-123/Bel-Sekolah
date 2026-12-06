@@ -12,16 +12,23 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  collection,
   disableNetwork,
   doc,
   enableNetwork,
+  getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
-  initializeFirestore,
-  memoryLocalCache,
+  increment,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
+  updateDoc,
+  writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -31,7 +38,9 @@ import type {
   CustomBellNote,
   ScheduleProfileId,
   SchoolIdentity,
+  SupportChatMessage,
   SyncConfig,
+  UserRole,
 } from '../types/bell';
 import {
   FIRESTORE_DEFAULT_DATABASE_ID,
@@ -44,6 +53,13 @@ import {
   type FirestoreLiveQuotaReport,
   type QuotaMetricKind,
 } from './firestoreQuotaGuard';
+import {
+  buildSupportThreadMeta,
+  sanitizeSupportId,
+  sanitizeSupportMessage,
+  threadSummaryToFallbackMessage,
+  type SupportThreadSummaryDoc,
+} from './supportChatLogic';
 
 export const GOOGLE_WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -876,3 +892,320 @@ export function sanitizeAudioSettingsForFirestore(settings: AudioSettings) {
     ),
   };
 }
+
+// =====================================================================
+// Realtime Support Chat (Admin Sekolah <-> Master Admin via Firestore)
+// =====================================================================
+
+export async function sendSupportMessageToFirestore(
+  msg: SupportChatMessage
+): Promise<boolean> {
+  if (isFirestoreQuotaBlocked()) return false;
+  const meta = buildSupportThreadMeta(msg);
+  if (!meta.schoolId || !meta.lastMessageId || !meta.lastMessageText) {
+    return false;
+  }
+
+  if (meta.lastSenderRole === 'master_admin' && auth.currentUser) {
+    try {
+      await auth.currentUser.getIdToken();
+    } catch {
+      // proceed with existing auth state
+    }
+  }
+
+  const threadRef = doc(db, 'support_threads', meta.schoolId);
+  const msgRef = doc(
+    db,
+    'support_threads',
+    meta.schoolId,
+    'messages',
+    meta.lastMessageId
+  );
+
+  const batch = writeBatch(db);
+  batch.set(
+    threadRef,
+    {
+      schoolId: meta.schoolId,
+      schoolName: meta.schoolName,
+      schoolUsername: meta.schoolUsername,
+      lastMessageId: meta.lastMessageId,
+      lastMessageText: meta.lastMessageText,
+      lastSenderRole: meta.lastSenderRole,
+      lastCategory: meta.lastCategory,
+      lastCreatedAt: meta.lastCreatedAt,
+      unreadForMaster:
+        meta.lastSenderRole === 'school_admin' ? increment(1) : 0,
+      unreadForSchool:
+        meta.lastSenderRole === 'master_admin' ? increment(1) : 0,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  const senderName =
+    (
+      msg.senderName ||
+      (meta.lastSenderRole === 'master_admin'
+        ? 'Master Admin'
+        : meta.schoolName)
+    )
+      .trim()
+      .slice(0, 140) || 'Admin';
+
+  batch.set(msgRef, {
+    id: meta.lastMessageId,
+    schoolId: meta.schoolId,
+    schoolName: meta.schoolName,
+    schoolUsername: meta.schoolUsername,
+    senderRole: meta.lastSenderRole,
+    senderName,
+    category: meta.lastCategory,
+    text: meta.lastMessageText,
+    readByMaster: meta.lastSenderRole === 'master_admin',
+    readBySchool: meta.lastSenderRole === 'school_admin',
+    createdAt: meta.lastCreatedAt,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return true;
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaBlocked('write', err);
+      return false;
+    }
+    console.warn(
+      'Gagal mengirim pesan chat ke Firestore:',
+      extractErrorText(err)
+    );
+    return false;
+  }
+}
+
+export async function markSupportThreadReadInFirestore(
+  schoolId: string,
+  readerRole: UserRole,
+  messageIds: string[]
+): Promise<boolean> {
+  if (isFirestoreQuotaBlocked()) return false;
+  const safeSchoolId = sanitizeSupportId(schoolId);
+  if (!safeSchoolId) return false;
+  if (readerRole === 'master_admin' && !auth.currentUser) {
+    return false;
+  }
+
+  const threadRef = doc(db, 'support_threads', safeSchoolId);
+  try {
+    const threadSnap = await getDoc(threadRef);
+    if (!threadSnap.exists()) return false;
+
+    const unreadField =
+      readerRole === 'master_admin' ? 'unreadForMaster' : 'unreadForSchool';
+    const msgReadField =
+      readerRole === 'master_admin' ? 'readByMaster' : 'readBySchool';
+
+    const uniqueIds = Array.from(
+      new Set(
+        messageIds
+          .map((id) => sanitizeSupportId(id))
+          .filter((id) => Boolean(id))
+      )
+    ).slice(0, 40);
+
+    const batch = writeBatch(db);
+    batch.update(threadRef, {
+      [unreadField]: 0,
+      updatedAt: serverTimestamp(),
+    });
+    for (const msgId of uniqueIds) {
+      batch.update(
+        doc(db, 'support_threads', safeSchoolId, 'messages', msgId),
+        {
+          [msgReadField]: true,
+          updatedAt: serverTimestamp(),
+        }
+      );
+    }
+
+    try {
+      await batch.commit();
+      return true;
+    } catch (batchErr) {
+      if (isFirestoreQuotaError(batchErr)) {
+        markFirestoreQuotaBlocked('write', batchErr);
+        return false;
+      }
+      // Fallback: update thread unread counter and individual docs if a stale local ID wasn't in Firestore
+      await updateDoc(threadRef, {
+        [unreadField]: 0,
+        updatedAt: serverTimestamp(),
+      });
+      if (uniqueIds.length > 0) {
+        await Promise.allSettled(
+          uniqueIds.map((msgId) =>
+            updateDoc(
+              doc(db, 'support_threads', safeSchoolId, 'messages', msgId),
+              {
+                [msgReadField]: true,
+                updatedAt: serverTimestamp(),
+              }
+            )
+          )
+        );
+      }
+      return true;
+    }
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaBlocked('write', err);
+      return false;
+    }
+    return false;
+  }
+}
+
+export async function fetchSupportMessagesFromFirestore(options: {
+  isMasterAdmin: boolean;
+  schoolId?: string;
+}): Promise<SupportChatMessage[]> {
+  if (isFirestoreQuotaBlocked()) return [];
+  const results: SupportChatMessage[] = [];
+
+  try {
+    if (options.isMasterAdmin) {
+      if (!auth.currentUser) return [];
+      const threadsSnap = await getDocs(
+        query(
+          collection(db, 'support_threads'),
+          orderBy('updatedAt', 'desc'),
+          limit(100)
+        )
+      );
+      threadsSnap.forEach((docSnap) => {
+        const preview = threadSummaryToFallbackMessage(
+          docSnap.data() as Partial<SupportThreadSummaryDoc>
+        );
+        if (preview) results.push(preview);
+      });
+    }
+
+    if (options.schoolId) {
+      const safeSchoolId = sanitizeSupportId(options.schoolId);
+      const msgsSnap = await getDocs(
+        query(
+          collection(db, 'support_threads', safeSchoolId, 'messages'),
+          orderBy('createdAt', 'asc'),
+          limit(100)
+        )
+      );
+      msgsSnap.forEach((docSnap) => {
+        const clean = sanitizeSupportMessage(
+          docSnap.data() as Partial<SupportChatMessage>
+        );
+        if (clean) results.push(clean);
+      });
+    }
+    return results;
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaBlocked('read', err);
+      return [];
+    }
+    console.warn(
+      'Gagal memuat pesan chat dari Firestore:',
+      extractErrorText(err)
+    );
+    return results;
+  }
+}
+
+export function subscribeFirestoreSupportThreads(
+  onUpdate: (payload: {
+    messages: SupportChatMessage[];
+    readClearedSchoolIdsForMaster: string[];
+  }) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'support_threads';
+  const q = query(
+    collection(db, 'support_threads'),
+    orderBy('updatedAt', 'desc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const messages: SupportChatMessage[] = [];
+      const readClearedSchoolIdsForMaster: string[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<SupportThreadSummaryDoc>;
+        const preview = threadSummaryToFallbackMessage(data);
+        if (preview) {
+          messages.push(preview);
+        }
+        if (
+          typeof data.schoolId === 'string' &&
+          data.unreadForMaster === 0
+        ) {
+          readClearedSchoolIdsForMaster.push(sanitizeSupportId(data.schoolId));
+        }
+      });
+      onUpdate({ messages, readClearedSchoolIdsForMaster });
+    },
+    (err) => {
+      if (!auth.currentUser && isPermissionDeniedFirestoreError(err)) {
+        onError?.(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped))
+        );
+      }
+    }
+  );
+}
+
+export function subscribeFirestoreSupportThreadMessages(
+  schoolId: string,
+  onMessages: (messages: SupportChatMessage[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const safeSchoolId = sanitizeSupportId(schoolId);
+  const path = `support_threads/${safeSchoolId}/messages`;
+  const q = query(
+    collection(db, 'support_threads', safeSchoolId, 'messages'),
+    orderBy('createdAt', 'asc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SupportChatMessage[] = [];
+      snap.forEach((docSnap) => {
+        const clean = sanitizeSupportMessage(
+          docSnap.data() as Partial<SupportChatMessage>
+        );
+        if (clean) {
+          list.push(clean);
+        }
+      });
+      onMessages(list);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped))
+        );
+      }
+    }
+  );
+}
+

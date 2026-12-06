@@ -4,13 +4,17 @@ import type { SchoolAccount } from '../types/bell';
 import {
   MAX_CHAT_MESSAGE_LENGTH,
   buildMasterNotificationDigest,
+  buildSupportThreadMeta,
   buildSupportThreads,
   createSupportChatMessage,
+  filterReadableMessageIdsForRole,
   getUnreadCountForMaster,
   getUnreadCountForSchool,
   markThreadMessagesRead,
   mergeSupportMessages,
+  resolveOwnSupportSchoolId,
   sanitizeSupportMessage,
+  threadSummaryToFallbackMessage,
 } from './supportChatLogic';
 
 function makeAccount(overrides: Partial<SchoolAccount> = {}): SchoolAccount {
@@ -262,3 +266,81 @@ test('buildMasterNotificationDigest separates pending account confirmations and 
   assert.equal(digest.pendingProVerifications[0].id, 'pro_1');
   assert.equal(digest.totalPendingCount, 2);
 });
+
+test('threadSummaryToFallbackMessage synthesizes valid unread preview and resolves canonical schoolId', () => {
+  assert.equal(
+    resolveOwnSupportSchoolId({ schoolId: 'sch.01/alpha', userId: 'u1', username: 'user1' }),
+    'sch_01_alpha'
+  );
+  assert.equal(resolveOwnSupportSchoolId(null), '');
+
+  const summary = threadSummaryToFallbackMessage({
+    schoolId: 'sch_01',
+    schoolName: 'SMK Merdeka',
+    schoolUsername: 'smkmerdeka',
+    lastMessageId: 'msg_99',
+    lastMessageText: 'Mohon aktivasi akun sekolah kami',
+    lastSenderRole: 'school_admin',
+    lastCategory: 'akun',
+    lastCreatedAt: '2026-12-06T08:00:00.000Z',
+    unreadForMaster: 2,
+    unreadForSchool: 0,
+  });
+
+  assert.ok(summary);
+  assert.equal(summary.id, 'msg_99');
+  assert.equal(summary.senderRole, 'school_admin');
+  assert.equal(summary.readByMaster, false);
+  assert.equal(summary.readBySchool, true);
+
+  const meta = buildSupportThreadMeta(summary);
+  assert.equal(meta.lastMessageId, 'msg_99');
+  assert.equal(meta.lastSenderRole, 'school_admin');
+  assert.equal(meta.lastCategory, 'akun');
+
+  assert.equal(threadSummaryToFallbackMessage({ schoolId: 'sch_01' }), null);
+});
+
+test('filterReadableMessageIdsForRole only collects unread counterparty message IDs', () => {
+  const fromSchoolUnread = createSupportChatMessage({
+    id: 'm_s1',
+    schoolId: 'sch_1',
+    schoolName: 'SMAN 1',
+    schoolUsername: 'sman1',
+    senderRole: 'school_admin',
+    senderName: 'SMAN 1',
+    text: 'Butuh bantuan',
+    createdAt: '2026-12-06T08:01:00.000Z',
+  })!;
+  const fromMasterUnread = createSupportChatMessage({
+    id: 'm_m1',
+    schoolId: 'sch_1',
+    schoolName: 'SMAN 1',
+    schoolUsername: 'sman1',
+    senderRole: 'master_admin',
+    senderName: 'Master Admin',
+    text: 'Baik, kami bantu.',
+    createdAt: '2026-12-06T08:02:00.000Z',
+  })!;
+  const otherSchoolMsg = createSupportChatMessage({
+    id: 'm_s2',
+    schoolId: 'sch_2',
+    schoolName: 'SMAN 2',
+    schoolUsername: 'sman2',
+    senderRole: 'school_admin',
+    senderName: 'SMAN 2',
+    text: 'Halo',
+    createdAt: '2026-12-06T08:03:00.000Z',
+  })!;
+
+  const list = [fromSchoolUnread, fromMasterUnread, otherSchoolMsg];
+  assert.deepEqual(
+    filterReadableMessageIdsForRole(list, 'sch_1', 'master_admin'),
+    ['m_s1']
+  );
+  assert.deepEqual(
+    filterReadableMessageIdsForRole(list, 'sch_1', 'school_admin'),
+    ['m_m1']
+  );
+});
+

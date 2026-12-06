@@ -84,16 +84,21 @@ import {
 import {
   consumeGoogleRedirectResult,
   emitFirestoreSyncSignal,
+  fetchSupportMessagesFromFirestore,
   getFirestoreQuotaNoticeMessage,
   getFirestoreQuotaReport,
   isFirestoreQuotaBlocked,
+  markSupportThreadReadInFirestore,
   probeFirestoreLiveQuota,
   resetFirestoreQuotaBlockAndReconnect,
+  sendSupportMessageToFirestore,
   signInWithGoogleOnce,
   signOutFirebase,
   subscribeAuthUser,
   subscribeFirestoreQuotaReport,
   subscribeFirestoreQuotaStatus,
+  subscribeFirestoreSupportThreadMessages,
+  subscribeFirestoreSupportThreads,
   subscribeFirestoreSyncSignal,
 } from './utils/firebaseSync';
 import type { FirestoreLiveQuotaReport } from './utils/firestoreQuotaGuard';
@@ -101,6 +106,7 @@ import {
   getDeviceSessionId,
   hybridClaimProTrial,
   hybridDeleteSchoolAccount,
+  hybridFetchSupportMessages,
   hybridFetchSyncData,
   hybridLogSchoolActivity,
   hybridMarkSupportRead,
@@ -122,10 +128,12 @@ import {
 } from './utils/realtimeChannel';
 import {
   createSupportChatMessage,
+  filterReadableMessageIdsForRole,
   getUnreadCountForMaster,
   getUnreadCountForSchool,
   markThreadMessagesRead,
   mergeSupportMessages,
+  resolveOwnSupportSchoolId,
   sanitizeSupportId,
 } from './utils/supportChatLogic';
 import {
@@ -2286,7 +2294,12 @@ export default function App() {
     triggerGlobalSyncSignal,
   ]);
 
-  // Realtime Support Chat Handlers & Adaptive Cross-Device Sync
+  // Realtime Support Chat Handlers & Adaptive Cross-Device Sync (Firestore + Cloud SQL + Apps Script)
+  const ownSupportSchoolId = useMemo(
+    () => (isMasterAdmin ? '' : resolveOwnSupportSchoolId(authSession)),
+    [authSession, isMasterAdmin]
+  );
+
   const handleSyncSupportMessages = useCallback(
     async (silent = false) => {
       if (!authSession) return;
@@ -2295,9 +2308,28 @@ export default function App() {
         let merged = loadSupportMessages();
 
         if (isOnline) {
-          const sqlRes = await pullHybridSyncData(false).catch(() => null);
-          if (sqlRes?.available && sqlRes.supportMessages.length > 0) {
-            merged = mergeSupportMessages(merged, sqlRes.supportMessages);
+          const scopeSchool = isMasterAdmin
+            ? selectedSupportSchoolId || undefined
+            : ownSupportSchoolId || undefined;
+          const [firestoreMsgs, sqlChatRes, sqlFullRes] = await Promise.all([
+            fetchSupportMessagesFromFirestore({
+              isMasterAdmin,
+              schoolId: scopeSchool,
+            }).catch(() => [] as SupportChatMessage[]),
+            hybridFetchSupportMessages(
+              isMasterAdmin ? undefined : scopeSchool
+            ).catch(() => null),
+            pullHybridSyncData(false).catch(() => null),
+          ]);
+
+          if (firestoreMsgs.length > 0) {
+            merged = mergeSupportMessages(merged, firestoreMsgs);
+          }
+          if (sqlChatRes?.ok && sqlChatRes.messages.length > 0) {
+            merged = mergeSupportMessages(merged, sqlChatRes.messages);
+          }
+          if (sqlFullRes?.available && sqlFullRes.supportMessages.length > 0) {
+            merged = mergeSupportMessages(merged, sqlFullRes.supportMessages);
           }
         }
 
@@ -2305,7 +2337,7 @@ export default function App() {
         if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
           const scopeSchool = isMasterAdmin
             ? undefined
-            : authSession.schoolId || authSession.userId;
+            : ownSupportSchoolId || authSession.schoolId || authSession.userId;
           const sheetRes = await fetchSupportMessagesFromAppsScript(
             resolvedUrl,
             scopeSchool
@@ -2335,10 +2367,62 @@ export default function App() {
       authSession,
       isMasterAdmin,
       isOnline,
+      ownSupportSchoolId,
+      selectedSupportSchoolId,
       resolveActiveAppsScriptUrl,
       pullHybridSyncData,
     ]
   );
+
+  // Live Firestore Subscription 1A: Master Admin inbox threads list (unread count + latest preview across all schools)
+  const canListenMasterSupport = Boolean(
+    isOnline && isMasterAdmin && firebaseUid
+  );
+  useEffect(() => {
+    if (!canListenMasterSupport) return;
+    const unsub = subscribeFirestoreSupportThreads(
+      ({ messages, readClearedSchoolIdsForMaster }) => {
+        setSupportMessages((prev) => {
+          let next =
+            messages.length > 0 ? mergeSupportMessages(prev, messages) : prev;
+          for (const sid of readClearedSchoolIdsForMaster) {
+            const res = markThreadMessagesRead(next, sid, 'master_admin');
+            if (res.changedIds.length > 0) {
+              next = res.next;
+            }
+          }
+          return next;
+        });
+      },
+      () => {
+        // Fallback sync paths remain active
+      }
+    );
+    return () => unsub();
+  }, [canListenMasterSupport]);
+
+  // Live Firestore Subscription 1B: Active thread message stream (Master Admin selected school OR School Admin own thread)
+  const activeRealtimeChatSchoolId = isMasterAdmin
+    ? firebaseUid
+      ? selectedSupportSchoolId
+      : ''
+    : authSession?.role === 'school_admin'
+    ? ownSupportSchoolId
+    : '';
+  useEffect(() => {
+    if (!isOnline || !activeRealtimeChatSchoolId) return;
+    const unsub = subscribeFirestoreSupportThreadMessages(
+      activeRealtimeChatSchoolId,
+      (incoming) => {
+        if (incoming.length === 0) return;
+        setSupportMessages((prev) => mergeSupportMessages(prev, incoming));
+      },
+      () => {
+        // Fallback sync paths remain active
+      }
+    );
+    return () => unsub();
+  }, [isOnline, activeRealtimeChatSchoolId]);
 
   useEffect(() => {
     if (!authSession || !isOnline) return;
@@ -2404,14 +2488,19 @@ export default function App() {
         message: msg,
       });
 
-      if (isOnline && sqlConfiguredRef.current) {
-        const sqlRes = await hybridSendSupportMessage(msg);
-        if (sqlRes.ok) triggerGlobalSyncSignal();
-      }
-
-      const resolvedUrl = await resolveActiveAppsScriptUrl();
-      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
-        void sendSupportMessageToAppsScript(resolvedUrl, msg).catch(() => {});
+      if (isOnline) {
+        await Promise.allSettled([
+          sendSupportMessageToFirestore(msg),
+          hybridSendSupportMessage(msg).then((sqlRes) => {
+            if (sqlRes.ok) triggerGlobalSyncSignal();
+          }),
+          resolveActiveAppsScriptUrl().then((resolvedUrl) => {
+            if (isValidAppsScriptUrl(resolvedUrl)) {
+              return sendSupportMessageToAppsScript(resolvedUrl, msg);
+            }
+            return undefined;
+          }),
+        ]);
       }
     },
     [
@@ -2430,6 +2519,12 @@ export default function App() {
       const check = markThreadMessagesRead(supportMessages, schoolId, readerRole);
       if (check.changedIds.length === 0) return;
 
+      const readableIds = filterReadableMessageIdsForRole(
+        supportMessages,
+        schoolId,
+        readerRole
+      );
+
       setSupportMessages((prev) => {
         const res = markThreadMessagesRead(prev, schoolId, readerRole);
         if (res.changedIds.length === 0) return prev;
@@ -2443,7 +2538,12 @@ export default function App() {
         readerRole,
       });
 
-      if (isOnline && sqlConfiguredRef.current) {
+      if (isOnline) {
+        void markSupportThreadReadInFirestore(
+          schoolId,
+          readerRole,
+          readableIds
+        );
         void hybridMarkSupportRead(schoolId).then((res) => {
           if (res.ok) triggerGlobalSyncSignal();
         });

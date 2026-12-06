@@ -1,22 +1,27 @@
 # Security Specification & Payload-First TDD (`firestore.rules`)
 
 ## 1. Data Invariants
-1. **Firestore Role Separation (Signal-Only)**: Primary application data (school accounts, workspaces, schedules, presets, broadcast logs, global settings, activities, and support chat) is stored in Cloud SQL PostgreSQL behind Netlify Functions. Firestore stores **only** the non-PII synchronization signal document `/sync_signals/global`.
-2. **Singleton Document Enforcement**: Only document ID `'global'` under `/sync_signals/{signalId}` may be accessed (`signalId == 'global' && isValidId(signalId)`). Arbitrary document IDs and collection `list` queries (`allow list: if false`) are forbidden.
-3. **Zero-PII Public Signal Read**: `/sync_signals/global` contains strictly two fields (`last_updated`, `updated_by` opaque session token) and never holds emails, school names, NPSN, phone numbers, credentials, or operational payloads.
-4. **Verified Write & Temporal Integrity**: Only email-verified Firebase authenticated users (`request.auth != null && request.auth.token.email_verified == true`) may create or update `/sync_signals/global`, and `last_updated` MUST strictly equal `request.time` (no client-backdated or forged timestamps).
-5. **Strict Schema & ID Guarding**: Payloads must pass `hasAll(['last_updated', 'updated_by']) && hasOnly(['last_updated', 'updated_by'])`, `updated_by` must be a `string` matching `^[a-zA-Z0-9_\-]+$` (1–128 chars), and updates must restrict `affectedKeys().hasOnly(['last_updated', 'updated_by'])`. Deletion is restricted exclusively to the verified Master Admin (`yahya.tamtowi@gmail.com`).
+1. **Firestore Role Separation**: Operational school records, schedules, presets, and settings belong in Cloud SQL PostgreSQL behind Netlify Functions. Firestore handles:
+   - `/sync_signals/global`: lightweight non-PII timestamp heartbeat signal for Cloud SQL deltas.
+   - `/support_threads/{schoolId}` and `/support_threads/{schoolId}/messages/{messageId}`: real-time chat channel between Admin Sekolah and Master Admin (`yahya.tamtowi@gmail.com`).
+2. **Thread & Message Isolation**: Listing `/support_threads` across schools is strictly limited to `isAdmin()` (Master Admin). Queries on `/support_threads/{schoolId}/messages` enforce path-bound `resource.data.schoolId == schoolId` and valid IDs.
+3. **Atomic Parent-Child Integrity**: Creating `/support_threads/{schoolId}/messages/{messageId}` enforces `existsAfter(/databases/$(database)/documents/support_threads/$(schoolId))` so orphaned messages cannot exist without a parent thread summary.
+4. **Role & Read-Receipt Enforcement**:
+   - Only verified Master Admin (`isAdmin()`) may create messages with `senderRole == 'master_admin'`, mark `readByMaster = true`, or delete threads/messages.
+   - School Admin messages must satisfy `senderRole == 'school_admin'`, `readBySchool == true`, `readByMaster == false`.
+   - Message body fields (`id`, `schoolId`, `senderRole`, `text`, `createdAt`) are immutable after creation; updates may only toggle `readByMaster` (Master Admin) or `readBySchool` (School Admin on Master Admin messages) along with `updatedAt == request.time`.
+5. **Strict Schema & Size Guards**: All writes enforce `hasAll(...) && hasOnly(...)`, bounded string lengths, allowed categories/roles, integer unread bounds (`0..10000`), and server timestamps (`request.time`).
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Yield `PERMISSION_DENIED`)
-1. **Unauthenticated Write**: `request.auth == null` writing to `/sync_signals/global`.
-2. **Unverified Email Spoof**: `request.auth.token.email == 'yahya.tamtowi@gmail.com'` with `email_verified: false`.
-3. **Collection Scraping (`list`)**: Listing `/sync_signals` with any query.
-4. **Non-Singleton Document Injection**: Writing `/sync_signals/other_doc` or `/sync_signals/user_123`.
-5. **Legacy Collection Write Attempt**: Writing to `/schools/abc`, `/schoolAccounts/s1`, `/appSettings/global`, or `/supportThreads/t1`.
-6. **Shadow / Ghost Field Injection**: Creating/updating `/sync_signals/global` with extra field `{ isAdmin: true, payload: "hacked" }`.
-7. **Missing Required Field**: Writing `{ last_updated: request.time }` without `updated_by`.
-8. **Server Timestamp Forgery**: Setting `last_updated` to a client-supplied timestamp instead of `request.time`.
-9. **Empty `updated_by` Spoof**: Writing `{ last_updated: request.time, updated_by: "" }`.
-10. **Oversized `updated_by` DoS**: Writing `updated_by` > 128 characters.
-11. **Path/Regex Poisoning in `updated_by` or `signalId`**: Injecting invalid characters (`../admin`, spaces, quotes) into `updated_by` or `{signalId}`.
-12. **Unauthorized Signal Deletion**: Non-admin authenticated user calling `delete` on `/sync_signals/global`.
+1. **Unauthenticated Signal Write**: `request.auth == null` writing to `/sync_signals/global`.
+2. **Unverified Email Admin Spoof**: `request.auth.token.email == 'yahya.tamtowi@gmail.com'` with `email_verified: false`.
+3. **Cross-School Thread Scraping (`list`)**: Non-admin listing `/support_threads`.
+4. **Master Admin Impersonation**: Non-admin creating a message with `senderRole: 'master_admin'`.
+5. **Legacy Collection Access**: Reading/writing `/schools/abc`, `/schoolAccounts/s1`, `/appSettings/global`.
+6. **Shadow / Ghost Field Injection**: Creating/updating any doc with extra field `{ isAdmin: true }`.
+7. **Orphaned Message Write**: Creating `/support_threads/sch1/messages/m1` without parent `/support_threads/sch1` existing or in batch.
+8. **Server Timestamp Forgery**: Setting `updatedAt` or `last_updated` to a client-supplied timestamp instead of `request.time`.
+9. **Message Text Tampering**: Updating `text`, `senderRole`, or `createdAt` on an existing message.
+10. **Oversized Message DoS**: Writing `text` > 1500 characters or `schoolId` > 128 characters.
+11. **Path/ID Poisoning**: Creating message where `incoming().schoolId != schoolId` or `incoming().id != messageId`.
+12. **Unauthorized Deletion**: Non-admin calling `delete` on `/sync_signals/global`, `/support_threads/{schoolId}`, or `/support_threads/{schoolId}/messages/{messageId}`.

@@ -299,3 +299,117 @@ export function buildMasterNotificationDigest(
       pendingRegistrations.length + pendingProVerifications.length,
   };
 }
+
+export interface SupportThreadSummaryDoc {
+  schoolId: string;
+  schoolName: string;
+  schoolUsername: string;
+  lastMessageId: string;
+  lastMessageText: string;
+  lastSenderRole: UserRole;
+  lastCategory: SupportChatCategory;
+  lastCreatedAt: string;
+  unreadForMaster: number;
+  unreadForSchool: number;
+}
+
+export function resolveOwnSupportSchoolId(
+  session:
+    | { schoolId?: string; userId?: string; username?: string }
+    | null
+    | undefined
+): string {
+  if (!session) return '';
+  const raw = session.schoolId || session.userId || session.username || '';
+  if (!raw.trim()) return '';
+  return sanitizeSupportId(raw);
+}
+
+export function buildSupportThreadMeta(msg: SupportChatMessage): {
+  schoolId: string;
+  schoolName: string;
+  schoolUsername: string;
+  lastMessageId: string;
+  lastMessageText: string;
+  lastSenderRole: UserRole;
+  lastCategory: SupportChatCategory;
+  lastCreatedAt: string;
+} {
+  return {
+    schoolId: sanitizeSupportId(msg.schoolId),
+    schoolName: (msg.schoolName || 'Sekolah').trim().slice(0, 140) || 'Sekolah',
+    schoolUsername:
+      (msg.schoolUsername || 'admin').trim().slice(0, 60) || 'admin',
+    lastMessageId: sanitizeSupportId(msg.id),
+    lastMessageText: msg.text.trim().slice(0, MAX_CHAT_MESSAGE_LENGTH) || '-',
+    lastSenderRole:
+      msg.senderRole === 'master_admin' ? 'master_admin' : 'school_admin',
+    lastCategory: normalizeSupportCategory(msg.category),
+    lastCreatedAt: msg.createdAt.slice(0, 40),
+  };
+}
+
+export function threadSummaryToFallbackMessage(
+  raw: Partial<SupportThreadSummaryDoc> | null | undefined
+): SupportChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const schoolId = typeof raw.schoolId === 'string' ? raw.schoolId.trim() : '';
+  const lastMessageId =
+    typeof raw.lastMessageId === 'string' ? raw.lastMessageId.trim() : '';
+  const lastMessageText =
+    typeof raw.lastMessageText === 'string' ? raw.lastMessageText.trim() : '';
+  if (!schoolId || !lastMessageId || !lastMessageText) return null;
+
+  const senderRole: UserRole =
+    raw.lastSenderRole === 'master_admin' ? 'master_admin' : 'school_admin';
+  const schoolName =
+    typeof raw.schoolName === 'string' && raw.schoolName.trim()
+      ? raw.schoolName.trim().slice(0, 140)
+      : 'Sekolah Terdaftar';
+  const unreadForMaster =
+    typeof raw.unreadForMaster === 'number' && Number.isFinite(raw.unreadForMaster)
+      ? Math.max(0, Math.round(raw.unreadForMaster))
+      : 0;
+  const unreadForSchool =
+    typeof raw.unreadForSchool === 'number' && Number.isFinite(raw.unreadForSchool)
+      ? Math.max(0, Math.round(raw.unreadForSchool))
+      : 0;
+
+  return sanitizeSupportMessage({
+    id: lastMessageId,
+    schoolId,
+    schoolName,
+    schoolUsername: raw.schoolUsername,
+    senderRole,
+    senderName: senderRole === 'master_admin' ? 'Master Admin' : schoolName,
+    category: raw.lastCategory,
+    text: lastMessageText,
+    createdAt: raw.lastCreatedAt,
+    readByMaster: senderRole === 'master_admin' ? true : unreadForMaster === 0,
+    readBySchool: senderRole === 'school_admin' ? true : unreadForSchool === 0,
+  });
+}
+
+export function filterReadableMessageIdsForRole(
+  messages: SupportChatMessage[],
+  schoolId: string,
+  readerRole: UserRole,
+  maxCount: number = 50
+): string[] {
+  const targetId = sanitizeSupportId(schoolId);
+  const expectedSenderRole: UserRole =
+    readerRole === 'master_admin' ? 'school_admin' : 'master_admin';
+  const ids: string[] = [];
+  for (const msg of messages) {
+    if (msg.schoolId !== targetId) continue;
+    if (msg.senderRole !== expectedSenderRole) continue;
+    if (readerRole === 'master_admin' && !msg.readByMaster) {
+      ids.push(msg.id);
+    } else if (readerRole === 'school_admin' && !msg.readBySchool) {
+      ids.push(msg.id);
+    }
+    if (ids.length >= maxCount) break;
+  }
+  return ids;
+}
+

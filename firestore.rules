@@ -45,6 +45,97 @@ service cloud.firestore {
         data.updated_by.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSupportCategory(cat) {
+      return cat is string && cat in ['umum', 'kendala', 'akun', 'pro', 'masukan'];
+    }
+
+    function isValidSupportRole(role) {
+      return role is string && role in ['school_admin', 'master_admin'];
+    }
+
+    function isValidSupportThread(data) {
+      return data.keys().hasAll([
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'lastMessageId',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastCategory',
+          'lastCreatedAt',
+          'unreadForMaster',
+          'unreadForSchool',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'lastMessageId',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastCategory',
+          'lastCreatedAt',
+          'unreadForMaster',
+          'unreadForSchool',
+          'updatedAt'
+        ]) &&
+        isValidId(data.schoolId) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 140 &&
+        data.schoolUsername is string && data.schoolUsername.size() >= 1 && data.schoolUsername.size() <= 60 &&
+        isValidId(data.lastMessageId) &&
+        data.lastMessageText is string && data.lastMessageText.size() >= 1 && data.lastMessageText.size() <= 1500 &&
+        isValidSupportRole(data.lastSenderRole) &&
+        isValidSupportCategory(data.lastCategory) &&
+        data.lastCreatedAt is string && data.lastCreatedAt.size() >= 1 && data.lastCreatedAt.size() <= 40 &&
+        data.unreadForMaster is int && data.unreadForMaster >= 0 && data.unreadForMaster <= 10000 &&
+        data.unreadForSchool is int && data.unreadForSchool >= 0 && data.unreadForSchool <= 10000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll([
+          'id',
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'senderRole',
+          'senderName',
+          'category',
+          'text',
+          'readByMaster',
+          'readBySchool',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'schoolId',
+          'schoolName',
+          'schoolUsername',
+          'senderRole',
+          'senderName',
+          'category',
+          'text',
+          'readByMaster',
+          'readBySchool',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 140 &&
+        data.schoolUsername is string && data.schoolUsername.size() >= 1 && data.schoolUsername.size() <= 60 &&
+        isValidSupportRole(data.senderRole) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 140 &&
+        isValidSupportCategory(data.category) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.readByMaster is bool &&
+        data.readBySchool is bool &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
     // Lightweight Hybrid Sync Signal Singleton (Non-PII heartbeat only)
     match /sync_signals/{signalId} {
       allow get: if isValidId(signalId) && signalId == 'global';
@@ -69,6 +160,100 @@ service cloud.firestore {
       allow delete: if isValidId(signalId) &&
         signalId == 'global' &&
         isAdmin();
+    }
+
+    // Realtime Support Chat Threads & Scoped Messages (Admin Sekolah <-> Master Admin)
+    match /support_threads/{schoolId} {
+      allow get: if isValidId(schoolId);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(schoolId) &&
+        isValidSupportThread(incoming()) &&
+        incoming().schoolId == schoolId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().lastSenderRole == 'school_admin' && incoming().unreadForSchool == 0)
+        );
+
+      allow update: if isValidId(schoolId) &&
+        isValidSupportThread(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'schoolName',
+          'schoolUsername',
+          'lastMessageId',
+          'lastMessageText',
+          'lastSenderRole',
+          'lastCategory',
+          'lastCreatedAt',
+          'unreadForMaster',
+          'unreadForSchool',
+          'updatedAt'
+        ]) &&
+        (
+          isAdmin() ||
+          (
+            incoming().lastSenderRole == 'school_admin' &&
+            incoming().unreadForSchool == 0 &&
+            incoming().unreadForMaster >= existing().unreadForMaster
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['unreadForSchool', 'updatedAt']) &&
+            incoming().unreadForSchool == 0 &&
+            incoming().lastSenderRole == existing().lastSenderRole
+          )
+        );
+
+      allow delete: if isValidId(schoolId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(schoolId) && isValidId(messageId);
+        allow list: if isValidId(schoolId) && (
+          !('limit' in request.query) || request.query.limit <= 150
+        );
+
+        allow create: if isValidId(schoolId) &&
+          isValidId(messageId) &&
+          isValidSupportMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().schoolId == schoolId &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/support_threads/$(schoolId)) &&
+          (
+            isAdmin() ||
+            (
+              incoming().senderRole == 'school_admin' &&
+              incoming().readBySchool == true &&
+              incoming().readByMaster == false
+            )
+          );
+
+        allow update: if isValidId(schoolId) &&
+          isValidId(messageId) &&
+          isValidSupportMessage(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().senderRole == existing().senderRole &&
+          incoming().text == existing().text &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['readByMaster', 'updatedAt']) &&
+              incoming().readByMaster == true
+            ) ||
+            (
+              existing().senderRole == 'master_admin' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['readBySchool', 'updatedAt']) &&
+              incoming().readBySchool == true
+            )
+          );
+
+        allow delete: if isValidId(schoolId) && isValidId(messageId) && isAdmin();
+      }
     }
   }
 }

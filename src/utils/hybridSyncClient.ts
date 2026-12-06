@@ -663,6 +663,31 @@ export async function hybridMarkSupportRead(schoolId: string): Promise<{
   };
 }
 
+export async function hybridFetchSupportMessages(
+  schoolId?: string
+): Promise<{
+  ok: boolean;
+  configured: boolean;
+  messages: SupportChatMessage[];
+  serverTime?: string;
+  error?: string;
+}> {
+  const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+  const res = await requestHybridApi<{
+    messages?: SupportChatMessage[];
+    serverTime?: string;
+  }>(`/.netlify/functions/support-messages${qs}`, {
+    method: 'GET',
+  });
+  return {
+    ok: res.available,
+    configured: res.configured,
+    messages: Array.isArray(res.data?.messages) ? res.data.messages : [],
+    serverTime: res.data?.serverTime,
+    error: res.error,
+  };
+}
+
 export async function hybridLogSchoolActivity(
   entry: SchoolActivityEntry
 ): Promise<{

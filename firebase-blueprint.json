@@ -19,12 +19,166 @@
         }
       },
       "required": ["last_updated", "updated_by"]
+    },
+    "SupportThreadDoc": {
+      "title": "SupportThreadDoc",
+      "description": "Non-PII realtime support conversation summary for a school thread, enabling Master Admin inbox updates and atomic parent checks.",
+      "type": "object",
+      "properties": {
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "schoolUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastMessageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastMessageText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "lastSenderRole": {
+          "type": "string",
+          "enum": ["school_admin", "master_admin"]
+        },
+        "lastCategory": {
+          "type": "string",
+          "enum": ["umum", "kendala", "akun", "pro", "masukan"]
+        },
+        "lastCreatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "unreadForMaster": {
+          "type": "integer"
+        },
+        "unreadForSchool": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schoolId",
+        "schoolName",
+        "schoolUsername",
+        "lastMessageId",
+        "lastMessageText",
+        "lastSenderRole",
+        "lastCategory",
+        "lastCreatedAt",
+        "unreadForMaster",
+        "unreadForSchool",
+        "updatedAt"
+      ]
+    },
+    "SupportMessageDoc": {
+      "title": "SupportMessageDoc",
+      "description": "Individual realtime support chat message between Admin Sekolah and Master Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "schoolUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["school_admin", "master_admin"]
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["umum", "kendala", "akun", "pro", "masukan"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "readByMaster": {
+          "type": "boolean"
+        },
+        "readBySchool": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "schoolId",
+        "schoolName",
+        "schoolUsername",
+        "senderRole",
+        "senderName",
+        "category",
+        "text",
+        "readByMaster",
+        "readBySchool",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/sync_signals/{signalId}": {
       "schema": { "$ref": "#/entities/SyncSignalDoc" },
       "description": "Singleton real-time update signal document at sync_signals/global indicating when clients should pull delta changes from Cloud SQL."
+    },
+    "/support_threads/{schoolId}": {
+      "schema": { "$ref": "#/entities/SupportThreadDoc" },
+      "description": "Thread summary metadata for each school support conversation."
+    },
+    "/support_threads/{schoolId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessageDoc" },
+      "description": "Scoped real-time support chat messages between a specific school and Master Admin."
     }
   }
 }
