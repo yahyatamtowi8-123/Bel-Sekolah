@@ -309,6 +309,10 @@ export function buildSchoolAccountSyncSignature(
     | 'proPaymentProofName'
     | 'proPaymentProofMime'
     | 'proPaymentProofSizeBytes'
+    | 'proTrialStatus'
+    | 'proTrialClaimedAt'
+    | 'proIsTrial'
+    | 'recoveryProofHash'
   >
 ): string {
   return hashPayloadFingerprint({
@@ -332,6 +336,10 @@ export function buildSchoolAccountSyncSignature(
     proPaymentProofName: account.proPaymentProofName ?? null,
     proPaymentProofMime: account.proPaymentProofMime ?? null,
     proPaymentProofSizeBytes: account.proPaymentProofSizeBytes ?? null,
+    proTrialStatus: account.proTrialStatus ?? null,
+    proTrialClaimedAt: account.proTrialClaimedAt ?? null,
+    proIsTrial: account.proIsTrial ?? false,
+    recoveryProofHash: account.recoveryProofHash ?? null,
   });
 }
 

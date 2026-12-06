@@ -1,27 +1,22 @@
 # Security Specification & Payload-First TDD (`firestore.rules`)
 
 ## 1. Data Invariants
-1. **Master Gate & Ownership**: Every `/schools/{schoolUid}` workspace document and its subcollections (`profileSchedules`, `customPresets`, `broadcastLogs`) can ONLY be read or modified by the verified authenticated owner (`request.auth.uid == schoolUid && request.auth.token.email_verified == true`) or the verified bootstrapped admin (`yahya.tamtowi@gmail.com`).
-2. **Parent Existence Invariant**: No `profileSchedules`, `customPresets`, or `broadcastLogs` document may be created unless the parent `/schools/{schoolUid}` exists and belongs to `request.auth.uid` (or admin).
-3. **School Accounts PII & Approval Tier Separation**: `/schoolAccounts/{schoolId}` contains school contact PII (`email`, `phone`, `npsn`), `passwordHash`, and Mode Pro subscription metadata (`proStatus`, `proActivatedAt`, `proExpiresAt`, payment proof up to 300 KB). Only Master Admin (`isAdmin()`) or the owning verified Firebase UID (`ownerUid == request.auth.uid`) may read a document; non-admin creates MUST force `status == 'pending' && role == 'school_admin'` and only `proStatus` in `['reguler', 'pending']`; only `isAdmin()` can transition `status` to `'approved'`/`'rejected'`, update `proStatus`/`proActivatedAt`/`proExpiresAt` for 1-month Pro activation/deactivation, or delete school accounts.
-4. **Global App Settings Authority (Non-PII Bootstrap)**: `/appSettings/global` stores strictly non-PII UI configuration (`showAuthorCredit`, `masterLogoDataUrl`, `openingSoundPreset`, `openingSoundDataUrl`, `openingSoundName`, `appsScriptUrl`, `spreadsheetUrl`, `proBillingSettings`, `updatedBy`, `updatedAt`). Public single-document `get` on `'global'` is permitted for cross-device login/Netlify hydration, while `list` requires verification and all writes (`create`, `update`, `delete`) are restricted strictly to Master Admin (`isAdmin()`).
-5. **Cross-School Activity Audit**: `/schoolActivities/{activityId}` stores operational logs from school admins (including `'pro_payment'` and `'pro_activation'`) and is readable/writable strictly by Master Admin (`isAdmin()`).
-6. **Non-PII School Auth Lookup Split Collection**: `/schoolAuthLookup/{lookupKey}` (`u_{username}` and `e_{sha256_email}`) stores strictly non-PII verification metadata (`id`, `schoolId`, `username`, `schoolName`, `passwordHash`, `status`, `role`, `proStatus`, `proActivatedAt`, `proExpiresAt`, `updatedAt`). Single-document `get` by exact `lookupKey` allows cross-device School Admin verification and Pro status/expiry sync without exposing email/phone/NPSN PII or payment proof images or permitting `list` queries; `list`, `create`, `update`, and `delete` are strictly restricted to `isAdmin()`.
-7. **Immutability & Temporal Integrity**: `ownerUid`, `id`, and `createdAt` are immutable; `createdAt == request.time` on creation; `updatedAt == request.time` on updates.
-8. **Strict Key & Type Blueprints + Array Bounds**: Every entity enforces `hasAll` + `hasOnly` on create, `affectedKeys().hasOnly(...)` on update, string `.size()` limits (including `proPaymentProofDataUrl <= 450000` and `proPaymentProofSizeBytes <= 307200` for 300 KB JPEG/PNG/PDF proofs), enum allowlists, regex ID validation (`^[a-zA-Z0-9_\-]+$`), and bounded day schedule lists (`.size() <= 40` with element type checks).
-9. **Realtime Support Chat Thread & Message Isolation**: `/supportThreads/{threadId}` and `/supportThreads/{threadId}/messages/{messageId}` are restricted exclusively to Master Admin (`isAdmin()`) or the owning verified school UID (`schoolAccounts/{threadId}.ownerUid == request.auth.uid`). Message creation enforces `existsAfter(/databases/$(database)/documents/supportThreads/$(threadId))` so orphaned messages are impossible, and updates on messages are scoped strictly to read receipts (`readByMaster`, `readBySchool`).
-10. **Live Quota Probe Isolation**: `/quotaProbes/{probeUid}` allows `get`, `create`, `update`, and `delete` strictly for the verified owner (`isOwner(probeUid)`) or Master Admin (`isAdmin()`), enforcing `ownerUid == probeUid`, immutable `ownerUid`, strict keys (`ownerUid`, `checkedAt`), and `checkedAt == request.time`.
+1. **Firestore Role Separation (Signal-Only)**: Primary application data (school accounts, workspaces, schedules, presets, broadcast logs, global settings, activities, and support chat) is stored in Cloud SQL PostgreSQL behind Netlify Functions. Firestore stores **only** the non-PII synchronization signal document `/sync_signals/global`.
+2. **Singleton Document Enforcement**: Only document ID `'global'` under `/sync_signals/{signalId}` may be accessed (`signalId == 'global' && isValidId(signalId)`). Arbitrary document IDs and collection `list` queries (`allow list: if false`) are forbidden.
+3. **Zero-PII Public Signal Read**: `/sync_signals/global` contains strictly two fields (`last_updated`, `updated_by` opaque session token) and never holds emails, school names, NPSN, phone numbers, credentials, or operational payloads.
+4. **Verified Write & Temporal Integrity**: Only email-verified Firebase authenticated users (`request.auth != null && request.auth.token.email_verified == true`) may create or update `/sync_signals/global`, and `last_updated` MUST strictly equal `request.time` (no client-backdated or forged timestamps).
+5. **Strict Schema & ID Guarding**: Payloads must pass `hasAll(['last_updated', 'updated_by']) && hasOnly(['last_updated', 'updated_by'])`, `updated_by` must be a `string` matching `^[a-zA-Z0-9_\-]+$` (1–128 chars), and updates must restrict `affectedKeys().hasOnly(['last_updated', 'updated_by'])`. Deletion is restricted exclusively to the verified Master Admin (`yahya.tamtowi@gmail.com`).
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Yield `PERMISSION_DENIED`)
-1. **Unauthenticated Write**: `request.auth == null` writing to `/schools/abc` or `/schoolAccounts/s1`.
+1. **Unauthenticated Write**: `request.auth == null` writing to `/sync_signals/global`.
 2. **Unverified Email Spoof**: `request.auth.token.email == 'yahya.tamtowi@gmail.com'` with `email_verified: false`.
-3. **Cross-Tenant Hijack**: User B (`uid_b`) reading or updating `/schools/uid_a` or `/schoolAccounts/school_a`.
-4. **Privilege Escalation (Self-Approve)**: Non-admin registering `/schoolAccounts/s1` with `status: 'approved'`, or updating `status` from `'pending'` to `'approved'`.
-5. **Shadow / Ghost Field Injection**: Creating `/schools/uid_a` or `/schoolAccounts/s1` with extra field `isAdmin: true`.
-6. **Immutability Bypass (Update-Gap)**: Updating `/schools/uid_a` changing `ownerUid` or `createdAt`, or updating `/schoolAccounts/s1` changing `id` or `role`.
-7. **Server Timestamp Forgery**: Setting `createdAt` or `updatedAt` to a past client timestamp instead of `request.time`.
-8. **ID Poisoning**: Document path `{profileId}` or `{schoolId}` containing invalid chars or >128 chars (e.g. `../../../admin`).
-9. **Oversized String DoS**: `schoolName` > 140 chars or `textId` > 1000 chars.
-10. **Unbounded Array Exhaustion**: `senin` array with > 40 schedule entries or non-map element `[123]`.
-11. **Orphaned Subcollection Write**: Creating `/schools/uid_a/customPresets/p1` when `/schools/uid_a` does not exist.
-12. **Global Setting Tampering**: Non-admin attempting to write `/appSettings/global` (`showAuthorCredit: false`).
+3. **Collection Scraping (`list`)**: Listing `/sync_signals` with any query.
+4. **Non-Singleton Document Injection**: Writing `/sync_signals/other_doc` or `/sync_signals/user_123`.
+5. **Legacy Collection Write Attempt**: Writing to `/schools/abc`, `/schoolAccounts/s1`, `/appSettings/global`, or `/supportThreads/t1`.
+6. **Shadow / Ghost Field Injection**: Creating/updating `/sync_signals/global` with extra field `{ isAdmin: true, payload: "hacked" }`.
+7. **Missing Required Field**: Writing `{ last_updated: request.time }` without `updated_by`.
+8. **Server Timestamp Forgery**: Setting `last_updated` to a client-supplied timestamp instead of `request.time`.
+9. **Empty `updated_by` Spoof**: Writing `{ last_updated: request.time, updated_by: "" }`.
+10. **Oversized `updated_by` DoS**: Writing `updated_by` > 128 characters.
+11. **Path/Regex Poisoning in `updated_by` or `signalId`**: Injecting invalid characters (`../admin`, spaces, quotes) into `updated_by` or `{signalId}`.
+12. **Unauthorized Signal Deletion**: Non-admin authenticated user calling `delete` on `/sync_signals/global`.

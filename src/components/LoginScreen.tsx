@@ -19,15 +19,26 @@ import type {
   SchoolAccount,
 } from '../types/bell';
 import {
+  buildDeveloperWhatsAppUrl,
+  checkDuplicateSchoolRegistration,
+  computeRecoveryProofHash,
   evaluateSchoolLoginEligibility,
   findMatchingSchoolAccount,
   generateUsernameFromSchoolName,
   hashPassword,
   isMasterAdminEmail,
+  validateForgotPasswordInput,
   validateRegistrationInput,
   verifyPassword,
 } from '../utils/authLogic';
-import { signInWithGoogleOnce, signOutFirebase } from '../utils/firebaseSync';
+import {
+  signInWithGoogleOnce,
+  signOutFirebase,
+} from '../utils/firebaseSync';
+import {
+  hybridCheckSchoolDuplicate,
+  hybridLoginSchoolAccount,
+} from '../utils/hybridSyncClient';
 import { BackgroundAccentLayer } from './BackgroundAccentLayer';
 import { getThemeMeta } from '../utils/appearanceMeta';
 import { DEFAULT_BELL_LOGO_URL } from '../utils/proTierLogic';
@@ -37,8 +48,15 @@ interface LoginScreenProps {
   appearance: AppearanceSettings;
   showAuthorCredit: boolean;
   masterLogoDataUrl?: string | null;
+  developerWhatsappNumber?: string;
   externalRedirectError?: string | null;
   onRegisterSchool: (newAccount: SchoolAccount) => Promise<void> | void;
+  onResetSchoolPassword: (input: {
+    username: string;
+    npsn: string;
+    email: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   onSyncAccountsLookup: (identifier?: string) => Promise<SchoolAccount[]>;
   onLoginSuccess: (session: AuthSession) => void;
 }
@@ -48,12 +66,14 @@ export function LoginScreen({
   appearance,
   showAuthorCredit,
   masterLogoDataUrl,
+  developerWhatsappNumber,
   externalRedirectError,
   onRegisterSchool,
+  onResetSchoolPassword,
   onSyncAccountsLookup,
   onLoginSuccess,
 }: LoginScreenProps) {
-  const [viewMode, setViewMode] = useState<'login' | 'register'>('login');
+  const [viewMode, setViewMode] = useState<'login' | 'register' | 'forgot_password'>('login');
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -73,6 +93,22 @@ export function LoginScreen({
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [regErrors, setRegErrors] = useState<Record<string, string>>({});
   const [submittingReg, setSubmittingReg] = useState(false);
+
+  // Forgot Password state
+  const [forgotUsername, setForgotUsername] = useState('');
+  const [forgotNpsn, setForgotNpsn] = useState('');
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotErrors, setForgotErrors] = useState<Record<string, string>>({});
+  const [forgotFormError, setForgotFormError] = useState<string | null>(null);
+  const [submittingForgot, setSubmittingForgot] = useState(false);
+
+  const developerWaUrl = useMemo(
+    () => buildDeveloperWhatsAppUrl(developerWhatsappNumber),
+    [developerWhatsappNumber]
+  );
 
   const themeMeta = getThemeMeta(appearance.themeId);
 
@@ -97,6 +133,43 @@ export function LoginScreen({
 
     setSubmittingLogin(true);
     try {
+      const sqlLogin = await hybridLoginSchoolAccount({
+        identifier: rawIdent,
+        password,
+      });
+
+      if (sqlLogin.configured) {
+        if (sqlLogin.ok && sqlLogin.account) {
+          onLoginSuccess({
+            role: 'school_admin',
+            userId: sqlLogin.account.id,
+            username: sqlLogin.account.username,
+            email: sqlLogin.account.email,
+            schoolId: sqlLogin.account.id,
+            schoolName: sqlLogin.account.schoolName,
+            loggedInAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        if (sqlLogin.reason === 'pending') {
+          setLoginError(
+            'Akun sekolah Anda sedang menunggu konfirmasi dari Master Admin.'
+          );
+          return;
+        }
+        if (sqlLogin.reason === 'rejected') {
+          setLoginError(
+            'Pendaftaran akun sekolah ini telah ditolak oleh Master Admin.'
+          );
+          return;
+        }
+        setLoginError(
+          sqlLogin.error ?? 'Username/email atau password tidak sesuai.'
+        );
+        return;
+      }
+
       let latestAccounts = schoolAccounts;
       try {
         const refreshed = await onSyncAccountsLookup(rawIdent);
@@ -229,29 +302,68 @@ export function LoginScreen({
       confirmPassword,
     });
 
-    const cleanEmail = regEmail.trim().toLowerCase();
-    const cleanNpsn = npsn.trim();
-
-    if (schoolAccounts.some((acc) => acc.email.toLowerCase() === cleanEmail)) {
-      validation.email = 'Email sekolah ini sudah terdaftar.';
-    }
-    if (schoolAccounts.some((acc) => acc.npsn.trim() === cleanNpsn)) {
-      validation.npsn = 'NPSN ini sudah terdaftar sebelumnya.';
-    }
-
     if (Object.keys(validation).length > 0) {
       setRegErrors(validation);
       return;
     }
 
+    const cleanEmail = regEmail.trim().toLowerCase();
+    const cleanNpsn = npsn.trim();
+    const cleanSchoolName = schoolName.trim();
+
     setRegErrors({});
     setSubmittingReg(true);
     try {
+      let latestAccounts = schoolAccounts;
+      try {
+        const refreshed = await onSyncAccountsLookup();
+        if (refreshed.length > 0) {
+          latestAccounts = refreshed;
+        }
+      } catch {
+        // Offline fallback to cached local accounts
+      }
+
+      const localDup = checkDuplicateSchoolRegistration(latestAccounts, {
+        schoolName: cleanSchoolName,
+        npsn: cleanNpsn,
+        email: cleanEmail,
+      });
+
+      const remoteDup = await hybridCheckSchoolDuplicate({
+        schoolName: cleanSchoolName,
+        npsn: cleanNpsn,
+        email: cleanEmail,
+      });
+
+      const dupErrors: Record<string, string> = {};
+      if (localDup.duplicateSchoolName || remoteDup.schoolNameTaken) {
+        dupErrors.schoolName =
+          'Nama sekolah ini sudah terdaftar. Satu sekolah tidak dapat mendaftar ganda.';
+      }
+      if (localDup.duplicateNpsn || remoteDup.npsnTaken) {
+        dupErrors.npsn =
+          'NPSN ini sudah terdaftar sebelumnya. Sekolah dengan NPSN yang sama tidak dapat mendaftar ganda.';
+      }
+      if (localDup.duplicateEmail || remoteDup.emailTaken) {
+        dupErrors.email = 'Email sekolah ini sudah terdaftar.';
+      }
+
+      if (Object.keys(dupErrors).length > 0) {
+        setRegErrors(dupErrors);
+        return;
+      }
+
       const username = generateUsernameFromSchoolName(
-        schoolName,
-        schoolAccounts.map((a) => a.username)
+        cleanSchoolName,
+        latestAccounts.map((a) => a.username)
       );
       const passwordHash = await hashPassword(regPassword);
+      const recoveryProofHash = await computeRecoveryProofHash(
+        username,
+        cleanNpsn,
+        cleanEmail
+      );
       const nowIso = new Date().toISOString();
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -261,11 +373,12 @@ export function LoginScreen({
       const newAccount: SchoolAccount = {
         id,
         username,
-        schoolName: schoolName.trim(),
+        schoolName: cleanSchoolName,
         npsn: cleanNpsn,
         email: cleanEmail,
         phone: phone.trim(),
         passwordHash,
+        recoveryProofHash,
         status: 'pending',
         role: 'school_admin',
         createdAt: nowIso,
@@ -288,6 +401,54 @@ export function LoginScreen({
       );
     } finally {
       setSubmittingReg(false);
+    }
+  };
+
+  const handleForgotPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setForgotFormError(null);
+    setLoginError(null);
+    setLoginNotice(null);
+
+    const validation = validateForgotPasswordInput({
+      username: forgotUsername,
+      npsn: forgotNpsn,
+      email: forgotEmail,
+      newPassword: forgotNewPassword,
+      confirmPassword: forgotConfirmPassword,
+    });
+
+    if (Object.keys(validation).length > 0) {
+      setForgotErrors(validation);
+      return;
+    }
+
+    setForgotErrors({});
+    setSubmittingForgot(true);
+    try {
+      const result = await onResetSchoolPassword({
+        username: forgotUsername.trim(),
+        npsn: forgotNpsn.trim(),
+        email: forgotEmail.trim().toLowerCase(),
+        newPassword: forgotNewPassword,
+      });
+
+      if (!result.ok) {
+        setForgotFormError(result.message);
+        return;
+      }
+
+      setIdentifier(forgotUsername.trim().toLowerCase());
+      setPassword('');
+      setForgotUsername('');
+      setForgotNpsn('');
+      setForgotEmail('');
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
+      setViewMode('login');
+      setLoginNotice(result.message);
+    } finally {
+      setSubmittingForgot(false);
     }
   };
 
@@ -566,6 +727,245 @@ export function LoginScreen({
     );
   }
 
+  // Separate Page View for Forgot Password
+  if (viewMode === 'forgot_password') {
+    return (
+      <div
+        data-testid="forgot-password-page"
+        className="min-h-screen relative flex flex-col items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+      >
+        <BackgroundAccentLayer
+          accent={appearance.bgAccent}
+          isDark={themeMeta.isDark}
+        />
+
+        <div className="relative z-10 w-full max-w-lg space-y-6">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              data-testid="back-to-login-from-forgot-btn"
+              onClick={() => {
+                setViewMode('login');
+                setForgotErrors({});
+                setForgotFormError(null);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Kembali ke Halaman Login
+            </button>
+          </div>
+
+          <div className="text-center space-y-2.5">
+            {renderBrandLogo()}
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Lupa Password Akun Sekolah
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Konfirmasikan Username, NPSN, dan Email yang terdaftar untuk mengatur password baru.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shadow-lg p-6">
+            {forgotFormError && (
+              <div
+                role="alert"
+                data-testid="forgot-password-error"
+                className="mb-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:text-red-200 flex items-start gap-2"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{forgotFormError}</span>
+              </div>
+            )}
+
+            <form
+              data-testid="forgot-password-form"
+              onSubmit={(e) => void handleForgotPasswordSubmit(e)}
+              className="space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="forgot-username"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  Username Sekolah Terdaftar
+                </label>
+                <input
+                  id="forgot-username"
+                  data-testid="forgot-username-input"
+                  type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={forgotUsername}
+                  onChange={(e) => setForgotUsername(e.target.value)}
+                  placeholder="Contoh: smanegeri1nusantara"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 dark:focus:border-sky-400 focus:outline-none"
+                />
+                {forgotErrors.username && (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                    {forgotErrors.username}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="forgot-npsn"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    NPSN (8 Digit)
+                  </label>
+                  <div className="relative">
+                    <ShieldCheck
+                      className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="forgot-npsn"
+                      data-testid="forgot-npsn-input"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={forgotNpsn}
+                      onChange={(e) => setForgotNpsn(e.target.value.replace(/\D/g, ''))}
+                      placeholder="12345678"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2.5 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:border-blue-600 dark:focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+                  {forgotErrors.npsn && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                      {forgotErrors.npsn}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="forgot-email"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Email Terdaftar
+                  </label>
+                  <div className="relative">
+                    <Mail
+                      className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="forgot-email"
+                      data-testid="forgot-email-input"
+                      type="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="operator@sekolah.sch.id"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 dark:focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+                  {forgotErrors.email && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                      {forgotErrors.email}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="forgot-new-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Password Baru
+                  </label>
+                  <div className="relative">
+                    <KeyRound
+                      className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="forgot-new-password"
+                      data-testid="forgot-new-password-input"
+                      type={showForgotPassword ? 'text' : 'password'}
+                      value={forgotNewPassword}
+                      onChange={(e) => setForgotNewPassword(e.target.value)}
+                      placeholder="Min. 6 karakter"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-9 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 dark:focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotPassword((v) => !v)}
+                      aria-label={showForgotPassword ? 'Sembunyikan password' : 'Lihat password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showForgotPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {forgotErrors.newPassword && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                      {forgotErrors.newPassword}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="forgot-confirm-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Konfirmasi Password Baru
+                  </label>
+                  <input
+                    id="forgot-confirm-password"
+                    data-testid="forgot-confirm-password-input"
+                    type={showForgotPassword ? 'text' : 'password'}
+                    value={forgotConfirmPassword}
+                    onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                    placeholder="Ulangi password baru"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 dark:focus:border-sky-400 focus:outline-none"
+                  />
+                  {forgotErrors.confirmPassword && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                      {forgotErrors.confirmPassword}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="submit-forgot-password-btn"
+                disabled={submittingForgot}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-slate-950 px-4 py-2.5 text-sm font-bold text-white transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
+                {submittingForgot
+                  ? 'Memverifikasi & Memperbarui...'
+                  : 'Simpan Password Baru'}
+              </button>
+            </form>
+          </div>
+
+          {showAuthorCredit && (
+            <p className="text-center text-[10.5px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap tracking-tight">
+              Application Created By: Tamtowi Yahya
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="login-screen"
@@ -637,12 +1037,28 @@ export function LoginScreen({
             </div>
 
             <div>
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Password
+                </label>
+                <button
+                  type="button"
+                  data-testid="open-forgot-password-btn"
+                  onClick={() => {
+                    setLoginError(null);
+                    setLoginNotice(null);
+                    setForgotErrors({});
+                    setForgotFormError(null);
+                    setViewMode('forgot_password');
+                  }}
+                  className="text-xs font-semibold text-blue-700 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  Lupa Password?
+                </button>
+              </div>
               <div className="relative">
                 <input
                   id="login-password"
@@ -718,7 +1134,7 @@ export function LoginScreen({
           </button>
 
           {/* Navigates directly to separate Registration Page */}
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
             <button
               type="button"
               data-testid="open-register-page-btn"
@@ -732,6 +1148,34 @@ export function LoginScreen({
               <UserPlus className="h-4 w-4 text-blue-700 dark:text-sky-400" aria-hidden="true" />
               Belum punya akun? Daftar Akun Baru
             </button>
+
+            <p className="text-center text-[11px] text-slate-500 dark:text-slate-400">
+              Butuh bantuan,{' '}
+              {developerWaUrl ? (
+                <a
+                  href={developerWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="developer-wa-help-link"
+                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  Klik di sini!
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="developer-wa-help-link"
+                  onClick={() =>
+                    setLoginNotice(
+                      'Nomor WhatsApp Bantuan Developer belum dikonfigurasi oleh Master Admin.'
+                    )
+                  }
+                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  Klik di sini!
+                </button>
+              )}
+            </p>
           </div>
         </div>
 

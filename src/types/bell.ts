@@ -78,6 +78,8 @@ export type SchoolApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export type ProSubscriptionStatus = 'none' | 'pending' | 'active' | 'expired';
 
+export type ProTrialStatus = 'eligible' | 'claimed' | 'consumed';
+
 export type ProPaymentMethodId = 'bank_transfer' | 'ewallet' | 'qris' | string;
 
 export interface ProPaymentMethodConfig {
@@ -123,6 +125,10 @@ export interface SchoolAccount {
   proPaymentProofName?: string | null;
   proPaymentProofMime?: string | null;
   proPaymentProofSizeBytes?: number;
+  proTrialStatus?: ProTrialStatus;
+  proTrialClaimedAt?: string;
+  proIsTrial?: boolean;
+  recoveryProofHash?: string;
 }
 
 export interface AuthSession {
@@ -225,6 +231,10 @@ export interface SchoolAuthLookupRecord {
   proStatus?: ProSubscriptionStatus;
   proActivatedAt?: string;
   proExpiresAt?: string;
+  proTrialStatus?: ProTrialStatus;
+  proTrialClaimedAt?: string;
+  proIsTrial?: boolean;
+  recoveryProofHash?: string;
 }
 
 export interface GlobalAppSettings {
@@ -236,6 +246,7 @@ export interface GlobalAppSettings {
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
   proBillingSettings?: ProBillingSettings;
+  developerWhatsappNumber?: string;
 }
 
 export type SupportChatCategory =

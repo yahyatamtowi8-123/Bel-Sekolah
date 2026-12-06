@@ -5,11 +5,15 @@ import { DEFAULT_APPEARANCE_SETTINGS } from './appearanceMeta';
 import {
   DEFAULT_BELL_LOGO_URL,
   PRO_MAX_PROOF_BYTES,
+  PRO_TRIAL_DAYS,
+  applyProTrialClaim,
   computeProExpiryIso,
+  computeProTrialExpiryIso,
   formatProPriceLabel,
   formatRupiahPrice,
   getEnabledPaymentMethods,
   getRemainingProDays,
+  isAccountEligibleForProTrial,
   isAccountProActive,
   isAdvancePingCustomLocked,
   isBilingualLanguageLocked,
@@ -24,6 +28,7 @@ import {
   isSpeechEnergyLocked,
   isThemeLocked,
   isVoiceCharacterLocked,
+  markAccountApprovedWithTrial,
   normalizeProBillingSettings,
   resolveAccountProStatus,
   resolveEffectiveAppearance,
@@ -330,3 +335,75 @@ test('resolveEffectiveIdentity reverts custom logo to default Bell SVG on Regule
   );
   assert.equal(masterDefault.logoDataUrl, DEFAULT_BELL_LOGO_URL);
 });
+
+test('7-day free Demo Mode Pro trial grants once on approval, activates for 7 days, and reverts after expiry', () => {
+  assert.equal(PRO_TRIAL_DAYS, 7);
+  assert.equal(
+    computeProTrialExpiryIso('2026-06-01T08:00:00.000Z'),
+    '2026-06-08T08:00:00.000Z'
+  );
+
+  const pendingSchool = {
+    id: 'sch-trial-1',
+    username: 'sman1merdeka',
+    schoolName: 'SMA Negeri 1 Merdeka',
+    npsn: '10203040',
+    email: 'admin@sman1merdeka.sch.id',
+    phone: '081234567890',
+    passwordHash: 'hash',
+    status: 'pending' as const,
+    role: 'school_admin' as const,
+    createdAt: '2026-06-01T07:00:00.000Z',
+    updatedAt: '2026-06-01T07:00:00.000Z',
+  };
+
+  assert.equal(isAccountEligibleForProTrial(pendingSchool), false);
+
+  const approved = markAccountApprovedWithTrial(
+    pendingSchool,
+    '2026-06-01T08:00:00.000Z'
+  );
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.proTrialStatus, 'eligible');
+  assert.equal(isAccountEligibleForProTrial(approved), true);
+
+  const claimed = applyProTrialClaim(approved, '2026-06-01T09:00:00.000Z');
+  assert.equal(claimed.proStatus, 'active');
+  assert.equal(claimed.proIsTrial, true);
+  assert.equal(claimed.proTrialStatus, 'claimed');
+  assert.equal(claimed.proExpiresAt, '2026-06-08T09:00:00.000Z');
+  assert.equal(isAccountEligibleForProTrial(claimed), false);
+
+  // Active inside 7-day window
+  assert.equal(
+    isAccountProActive(claimed, Date.parse('2026-06-08T08:59:59.000Z')),
+    true
+  );
+
+  // Automatically expires and reverts to Reguler after exact 7 days
+  const pastTrialMs = Date.parse('2026-06-08T09:00:00.000Z');
+  assert.equal(isAccountProActive(claimed, pastTrialMs), false);
+  assert.equal(resolveAccountProStatus(claimed, pastTrialMs), 'expired');
+
+  const identityAfterTrialExpiry = resolveEffectiveIdentity(
+    {
+      name: 'Nama Kustom Saat Trial',
+      subtitle: 'Kustom',
+      logoDataUrl: 'data:image/png;base64,TRIAL',
+    },
+    false,
+    isAccountProActive(claimed, pastTrialMs),
+    claimed.schoolName
+  );
+  assert.equal(identityAfterTrialExpiry.logoDataUrl, DEFAULT_BELL_LOGO_URL);
+  assert.equal(identityAfterTrialExpiry.name, 'SMA Negeri 1 Merdeka');
+
+  // Re-approving after trial was already claimed/consumed must NOT grant another trial
+  const reapprovedAfterConsumed = markAccountApprovedWithTrial(
+    { ...claimed, proTrialStatus: 'consumed', proStatus: 'expired' },
+    '2026-06-10T00:00:00.000Z'
+  );
+  assert.equal(reapprovedAfterConsumed.proTrialStatus, 'consumed');
+  assert.equal(isAccountEligibleForProTrial(reapprovedAfterConsumed), false);
+});
+

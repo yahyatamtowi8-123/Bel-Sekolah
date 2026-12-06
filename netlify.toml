@@ -1,6 +1,10 @@
 [build]
   command = "npm run build"
   publish = "dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
 
 [[redirects]]
   from = "/__/auth/*"
@@ -11,6 +15,8 @@
   from = "/*"
   to = "/index.html"
   status = 200
+  force = false
+
 
 [[headers]]
   for = "/sw.js"

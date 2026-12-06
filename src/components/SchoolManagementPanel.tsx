@@ -3,6 +3,7 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Mail,
   Phone,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { SchoolAccount, SchoolApprovalStatus } from '../types/bell';
+import { buildSchoolVerificationSearchUrl } from '../utils/authLogic';
 
 interface SchoolManagementPanelProps {
   accounts: SchoolAccount[];
@@ -261,6 +263,17 @@ export function SchoolManagementPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href={buildSchoolVerificationSearchUrl(acc.schoolName, acc.npsn)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`verify-school-google-btn-${acc.username}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50 dark:bg-sky-950/40 px-3 py-1.5 text-xs font-semibold text-blue-800 dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      Cek Nama Sekolah & NPSN
+                    </a>
+
                     {acc.status !== 'approved' && (
                       <button
                         type="button"

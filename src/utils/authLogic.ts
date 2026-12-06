@@ -249,3 +249,202 @@ export function evaluateSchoolLoginEligibility(
   }
   return { ok: true };
 }
+
+export function normalizeSchoolNameForDupCheck(schoolName: string): string {
+  return schoolName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface DuplicateSchoolCheckResult {
+  duplicateSchoolName?: SchoolAccount;
+  duplicateNpsn?: SchoolAccount;
+  duplicateEmail?: SchoolAccount;
+}
+
+export function checkDuplicateSchoolRegistration(
+  accounts: SchoolAccount[],
+  input: { schoolName: string; npsn: string; email: string }
+): DuplicateSchoolCheckResult {
+  const targetName = normalizeSchoolNameForDupCheck(input.schoolName);
+  const cleanNpsn = input.npsn.trim();
+  const cleanEmail = input.email.trim().toLowerCase();
+
+  let duplicateSchoolName: SchoolAccount | undefined;
+  let duplicateNpsn: SchoolAccount | undefined;
+  let duplicateEmail: SchoolAccount | undefined;
+
+  for (const acc of accounts) {
+    if (
+      !duplicateSchoolName &&
+      targetName.length > 0 &&
+      normalizeSchoolNameForDupCheck(acc.schoolName) === targetName
+    ) {
+      duplicateSchoolName = acc;
+    }
+    if (!duplicateNpsn && cleanNpsn && acc.npsn.trim() === cleanNpsn) {
+      duplicateNpsn = acc;
+    }
+    if (
+      !duplicateEmail &&
+      cleanEmail &&
+      acc.email.trim().toLowerCase() === cleanEmail
+    ) {
+      duplicateEmail = acc;
+    }
+  }
+
+  return { duplicateSchoolName, duplicateNpsn, duplicateEmail };
+}
+
+export async function computeRecoveryProofHash(
+  username: string,
+  npsn: string,
+  email: string
+): Promise<string> {
+  const canonical = `bel_reset_v1|${normalizeUsernameSlug(
+    username
+  )}|${npsn.trim()}|${email.trim().toLowerCase()}`;
+  return sha256Hex(canonical);
+}
+
+export interface ForgotPasswordFormInput {
+  username: string;
+  npsn: string;
+  email: string;
+  newPassword: string;
+  confirmPassword: string;
+}
+
+export function validateForgotPasswordInput(
+  input: ForgotPasswordFormInput
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+
+  if (normalizeUsernameSlug(input.username).length < 3) {
+    errors.username = 'Masukkan username sekolah yang terdaftar (min. 3 karakter).';
+  }
+  if (!/^\d{8}$/.test(input.npsn.trim())) {
+    errors.npsn = 'NPSN harus terdiri dari 8 digit angka.';
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim())) {
+    errors.email = 'Masukkan alamat email yang terdaftar dengan format valid.';
+  }
+  if (input.newPassword.length < 6) {
+    errors.newPassword = 'Password baru minimal 6 karakter.';
+  }
+  if (input.confirmPassword !== input.newPassword) {
+    errors.confirmPassword = 'Konfirmasi password baru tidak cocok.';
+  }
+
+  return errors;
+}
+
+export async function verifySchoolPasswordResetCredentials(
+  account: SchoolAccount | undefined,
+  input: { username: string; npsn: string; email: string }
+): Promise<{ ok: boolean; message?: string }> {
+  if (!account) {
+    return {
+      ok: false,
+      message: 'Akun dengan username tersebut tidak ditemukan.',
+    };
+  }
+  if (account.status === 'rejected') {
+    return {
+      ok: false,
+      message: `Akun sekolah "${account.schoolName}" saat ini dinonaktifkan atau ditolak. Hubungi Master Admin.`,
+    };
+  }
+
+  const usernameMatches =
+    normalizeUsernameSlug(account.username) ===
+    normalizeUsernameSlug(input.username);
+  if (!usernameMatches) {
+    return {
+      ok: false,
+      message: 'Username tidak cocok dengan data akun sekolah.',
+    };
+  }
+
+  const hasDirectFields =
+    Boolean(account.email.trim()) &&
+    Boolean(account.npsn.trim()) &&
+    account.npsn.trim() !== '00000000';
+
+  if (hasDirectFields) {
+    const npsnMatches = account.npsn.trim() === input.npsn.trim();
+    const emailMatches =
+      account.email.trim().toLowerCase() === input.email.trim().toLowerCase();
+    if (!npsnMatches || !emailMatches) {
+      return {
+        ok: false,
+        message:
+          'Kombinasi Username, NPSN, dan Email tidak cocok dengan data pendaftaran sekolah.',
+      };
+    }
+    return { ok: true };
+  }
+
+  if (account.recoveryProofHash) {
+    const expectedHash = await computeRecoveryProofHash(
+      input.username,
+      input.npsn,
+      input.email
+    );
+    if (expectedHash === account.recoveryProofHash) {
+      return { ok: true };
+    }
+  }
+
+  return {
+    ok: false,
+    message:
+      'Kombinasi Username, NPSN, dan Email tidak cocok dengan data pendaftaran sekolah.',
+  };
+}
+
+export function buildSchoolVerificationSearchUrl(
+  schoolName: string,
+  npsn: string
+): string {
+  const parts = [
+    schoolName.trim(),
+    npsn.trim() ? `NPSN ${npsn.trim()}` : '',
+    'Indonesia',
+  ].filter(Boolean);
+  return `https://www.google.com/search?q=${encodeURIComponent(parts.join(' '))}`;
+}
+
+export function normalizeWhatsappNumberToE164(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  let normalized = digits;
+  if (digits.startsWith('0')) {
+    normalized = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8')) {
+    normalized = `62${digits}`;
+  }
+  if (normalized.length < 9 || normalized.length > 15) {
+    return '';
+  }
+  return normalized;
+}
+
+export function buildDeveloperWhatsAppUrl(
+  rawPhone: string | null | undefined,
+  customMessage?: string
+): string | null {
+  if (!rawPhone) return null;
+  const e164 = normalizeWhatsappNumberToE164(rawPhone);
+  if (!e164) return null;
+  const text =
+    customMessage?.trim() ||
+    'Halo Developer / Master Admin Aplikasi Bel Sekolah Otomatis Dwibahasa, saya membutuhkan bantuan darurat terkait akses akun sekolah.';
+  return `https://wa.me/${e164}?text=${encodeURIComponent(text)}`;
+}
+

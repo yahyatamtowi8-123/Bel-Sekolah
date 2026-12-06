@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   CloudSyncState,
+  ProfileSchedulesMap,
   SyncConfig,
   SyncStatusInfo,
 } from '../types/bell';
@@ -34,6 +35,9 @@ import {
   type FirestoreLiveQuotaReport,
   type FirestoreQuotaMetricStatus,
 } from '../utils/firestoreQuotaGuard';
+import { GoogleSheetsSyncCard } from './GoogleSheetsSyncCard';
+
+export type CloudSqlStatusState = 'checking' | 'connected' | 'unconfigured' | 'error';
 
 interface DatabaseSyncPanelProps {
   syncConfig: SyncConfig;
@@ -41,12 +45,22 @@ interface DatabaseSyncPanelProps {
   isOnline: boolean;
   quotaReport: FirestoreLiveQuotaReport;
   probingQuota?: boolean;
+  cloudSqlStatus?: CloudSqlStatusState;
+  lastSqlSyncAt?: string | null;
+  cloudSqlError?: string | null;
+  schoolName?: string;
+  profileSchedules?: ProfileSchedulesMap;
   onUpdateSyncConfig: (next: SyncConfig) => void;
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   onPullFromAppsScript: () => void;
+  onApplyImportedSchedules?: (
+    imported: Partial<ProfileSchedulesMap>,
+    sourceLabel: string
+  ) => void;
   onRetryFirestoreQuota?: () => void;
   onProbeFirestoreQuota?: () => void;
+  onRefreshCloudSql?: () => void;
 }
 
 function getSyncBadge(state: CloudSyncState) {
@@ -115,12 +129,19 @@ export function DatabaseSyncPanel({
   isOnline,
   quotaReport,
   probingQuota = false,
+  cloudSqlStatus = 'checking',
+  lastSqlSyncAt = null,
+  cloudSqlError = null,
+  schoolName = 'Pusat Kontrol Sistem',
+  profileSchedules,
   onUpdateSyncConfig,
   onSignInGoogle,
   onSignOutGoogle,
   onPullFromAppsScript,
+  onApplyImportedSchedules,
   onRetryFirestoreQuota,
   onProbeFirestoreQuota,
+  onRefreshCloudSql,
 }: DatabaseSyncPanelProps) {
   const [showScriptCode, setShowScriptCode] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
@@ -224,10 +245,10 @@ export function DatabaseSyncPanel({
           </div>
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Sinkronisasi Otomatis Database (Firestore, Spreadsheet & Apps Script)
+              Arsitektur Hybrid: Cloud SQL PostgreSQL, Sinyal Firestore &amp; Google Sheets
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Setiap perubahan jadwal, identitas, pengaturan audio, dan riwayat langsung tersinkron otomatis ke cloud tanpa tombol manual dan tanpa login ulang (termasuk saat dibuka di Netlify).
+              Seluruh CRUD utama disimpan di Cloud SQL PostgreSQL via Netlify Functions (<code className="font-mono">/.netlify/functions/*</code>), sedangkan Firestore hanya memancarkan sinyal ringan <code className="font-mono">sync_signals/global</code> agar sinkronisasi lintas perangkat tetap real-time dan sangat hemat kuota.
             </p>
           </div>
         </div>
@@ -248,11 +269,65 @@ export function DatabaseSyncPanel({
         </label>
       </section>
 
+      {/* Cloud SQL PostgreSQL Status Card */}
+      <section
+        aria-label="Status Database Utama Cloud SQL PostgreSQL"
+        data-testid="cloud-sql-status-section"
+        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Database Utama: Cloud SQL PostgreSQL (Netlify Functions)
+            </h3>
+            <span
+              data-testid="cloud-sql-status-badge"
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                cloudSqlStatus === 'connected'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : cloudSqlStatus === 'error'
+                  ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                  : cloudSqlStatus === 'unconfigured'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {cloudSqlStatus === 'connected'
+                ? 'Terhubung & Sinkron'
+                : cloudSqlStatus === 'error'
+                ? 'Koneksi Bermasalah'
+                : cloudSqlStatus === 'unconfigured'
+                ? 'Menunggu Konfigurasi DB_HOST'
+                : 'Memeriksa Endpoint...'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            {cloudSqlStatus === 'connected'
+              ? `Sinkronisasi inkremental (?since=) aktif.${lastSqlSyncAt ? ` Tarik data terakhir: ${lastSqlSyncAt}.` : ''}`
+              : cloudSqlStatus === 'unconfigured'
+              ? 'Tambahkan variabel lingkungan DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME pada Netlify Environment Variables untuk mengaktifkan Cloud SQL PostgreSQL.'
+              : cloudSqlError || 'Menghubungi endpoint /.netlify/functions/sync-data...'}
+          </p>
+        </div>
+
+        {onRefreshCloudSql && (
+          <button
+            type="button"
+            data-testid="refresh-cloud-sql-btn"
+            onClick={onRefreshCloudSql}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Tarik Pembaruan SQL
+          </button>
+        )}
+      </section>
+
       {!isOnline && (
         <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs font-medium text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
           <WifiOff className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />
           <span>
-            Perangkat sedang offline. Perubahan disimpan aman di browser & IndexedDB, dan akan otomatis terkirim ke Firestore serta Spreadsheet begitu koneksi kembali aktif.
+            Perangkat sedang offline. Perubahan disimpan aman di browser & IndexedDB, dan akan otomatis terkirim ke Cloud SQL serta Spreadsheet begitu koneksi kembali aktif.
           </span>
         </div>
       )}
@@ -477,10 +552,10 @@ export function DatabaseSyncPanel({
                 <Cloud className="h-5 w-5 text-blue-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    1. Firebase Cloud Firestore
+                    1. Sinyal Real-Time Firestore (<code className="font-mono text-xs">sync_signals/global</code>)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Real-time cloud sync + proteksi kuota &amp; cadangan lokal otomatis
+                    Memancarkan sinyal timestamp ringan saat Cloud SQL diperbarui agar perangkat lain langsung menarik pembaruan
                   </p>
                 </div>
               </div>
@@ -751,6 +826,20 @@ export function DatabaseSyncPanel({
             <code>{scriptCode}</code>
           </pre>
         </section>
+      )}
+      {profileSchedules && onApplyImportedSchedules && (
+        <GoogleSheetsSyncCard
+          schoolName={schoolName}
+          profileSchedules={profileSchedules}
+          initialSpreadsheetUrl={syncConfig.spreadsheetUrl}
+          onSpreadsheetSelected={(url) =>
+            onUpdateSyncConfig({
+              ...syncConfig,
+              spreadsheetUrl: url,
+            })
+          }
+          onApplyImportedSchedules={onApplyImportedSchedules}
+        />
       )}
     </div>
   );

@@ -49,6 +49,7 @@ const STORAGE_KEYS = {
   GLOBAL_MASTER_LOGO: 'bel_sekolah_global_master_logo_v1',
   GLOBAL_OPENING_SOUND: 'bel_sekolah_global_opening_sound_v1',
   GLOBAL_PRO_BILLING: 'bel_sekolah_global_pro_billing_v1',
+  GLOBAL_DEV_WHATSAPP: 'bel_sekolah_global_dev_whatsapp_v1',
   SCHOOL_ACTIVITIES: 'bel_sekolah_activities_v1',
   SUPPORT_MESSAGES: SUPPORT_MESSAGES_STORAGE_KEY,
 };
@@ -202,6 +203,28 @@ export function saveGlobalProBillingSettings(
       STORAGE_KEYS.GLOBAL_PRO_BILLING,
       JSON.stringify(normalized)
     );
+  } catch {
+    // ignore
+  }
+}
+
+export function loadGlobalDeveloperWhatsapp(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.GLOBAL_DEV_WHATSAPP);
+    return raw ? raw.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveGlobalDeveloperWhatsapp(phone: string): void {
+  try {
+    const trimmed = phone.trim().slice(0, 32);
+    if (!trimmed) {
+      localStorage.removeItem(STORAGE_KEYS.GLOBAL_DEV_WHATSAPP);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.GLOBAL_DEV_WHATSAPP, trimmed);
+    }
   } catch {
     // ignore
   }

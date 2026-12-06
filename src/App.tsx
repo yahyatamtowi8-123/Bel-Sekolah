@@ -53,16 +53,26 @@ import {
   pullFromAppsScript,
   pushToAppsScript,
   registerSchoolToAppsScript,
+  resetSchoolPasswordInAppsScript,
   saveSchoolWorkspaceToAppsScript,
   sendSupportMessageToAppsScript,
   submitProPaymentToAppsScript,
   updateSchoolProStatusInAppsScript,
   updateSchoolStatusInAppsScript,
+  claimProTrialToAppsScript,
 } from './utils/appsScriptSync';
-import { isMasterAdminEmail, normalizeUsernameSlug } from './utils/authLogic';
 import {
+  hashPassword,
+  isMasterAdminEmail,
+  normalizeUsernameSlug,
+  verifySchoolPasswordResetCredentials,
+} from './utils/authLogic';
+import {
+  applyProTrialClaim,
   computeProExpiryIso,
+  isAccountEligibleForProTrial,
   isAccountProActive,
+  markAccountApprovedWithTrial,
   normalizeProBillingSettings,
   resolveAccountProStatus,
   resolveEffectiveAppearance,
@@ -73,43 +83,39 @@ import {
 } from './utils/proTierLogic';
 import {
   consumeGoogleRedirectResult,
-  deleteSchoolAccountFromFirestore,
-  fetchGlobalSettingsFromFirestore,
-  fetchSchoolAuthLookupFromFirestore,
+  emitFirestoreSyncSignal,
   getFirestoreQuotaNoticeMessage,
   getFirestoreQuotaReport,
   isFirestoreQuotaBlocked,
-  loadAllSupportMessagesFromFirestore,
-  loadInitialCloudWorkspace,
-  loadSchoolAccountsFromFirestore,
-  loadSchoolActivitiesFromFirestore,
-  markSupportMessagesReadInFirestore,
   probeFirestoreLiveQuota,
-  pushBroadcastLogToFirestore,
-  pushCustomPresetToFirestore,
-  pushGlobalSettingsToFirestore,
-  pushProfileSchedulesToFirestore,
-  pushSchoolAccountToFirestore,
-  pushSchoolActivityToFirestore,
-  pushSchoolWorkspaceToFirestore,
-  pushSupportMessageToFirestore,
   resetFirestoreQuotaBlockAndReconnect,
   signInWithGoogleOnce,
   signOutFirebase,
   subscribeAuthUser,
   subscribeFirestoreQuotaReport,
   subscribeFirestoreQuotaStatus,
-  subscribeGlobalSettings,
-  subscribeSchoolAccountsFirestore,
-  subscribeSchoolWorkspace,
-  subscribeSupportThreadsFirestore,
-  subscribeThreadMessagesFirestore,
+  subscribeFirestoreSyncSignal,
 } from './utils/firebaseSync';
+import type { FirestoreLiveQuotaReport } from './utils/firestoreQuotaGuard';
 import {
-  buildSchoolAccountSyncSignature,
-  isFirestoreQuotaError,
-  type FirestoreLiveQuotaReport,
-} from './utils/firestoreQuotaGuard';
+  getDeviceSessionId,
+  hybridClaimProTrial,
+  hybridDeleteSchoolAccount,
+  hybridFetchSyncData,
+  hybridLogSchoolActivity,
+  hybridMarkSupportRead,
+  hybridRegisterSchoolAccount,
+  hybridResetSchoolPassword,
+  hybridSaveGlobalSettings,
+  hybridSaveWorkspace,
+  hybridSendSupportMessage,
+  hybridSubmitProPayment,
+  hybridUpdateSchoolPro,
+  hybridUpdateSchoolStatus,
+  setSchoolSessionToken,
+  type HybridSyncDataResponse,
+} from './utils/hybridSyncClient';
+import { shouldProcessSyncSignal } from './utils/hybridSyncLogic';
 import {
   broadcastRealtimeEvent,
   subscribeRealtimeChannel,
@@ -142,6 +148,7 @@ import {
   loadBroadcastLog,
   loadCustomPresets,
   loadGlobalAuthorCredit,
+  loadGlobalDeveloperWhatsapp,
   loadGlobalMasterLogo,
   loadGlobalOpeningSound,
   loadGlobalProBillingSettings,
@@ -160,6 +167,7 @@ import {
   saveBroadcastLog,
   saveCustomPresets,
   saveGlobalAuthorCredit,
+  saveGlobalDeveloperWhatsapp,
   saveGlobalMasterLogo,
   saveGlobalOpeningSound,
   saveGlobalProBillingSettings,
@@ -183,6 +191,7 @@ import {
   BackupAndIdentityPanel,
   type BackupSubView,
 } from './components/BackupAndIdentityPanel';
+import { type CloudSqlStatusState } from './components/DatabaseSyncPanel';
 import { BelDisplayView } from './components/BelDisplayView';
 import {
   BroadcastHistoryPanel,
@@ -195,6 +204,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { MasterNotificationBar } from './components/MasterNotificationBar';
 import { OpeningSplash } from './components/OpeningSplash';
 import { ProModePanel } from './components/ProModePanel';
+import { ProTrialOfferModal } from './components/ProTrialOfferModal';
 import { ProUpgradeModal } from './components/ProUpgradeModal';
 import { QuickTriggersPanel } from './components/QuickTriggersPanel';
 import { ScheduleFormModal } from './components/ScheduleFormModal';
@@ -262,6 +272,22 @@ function mergeSchoolAccounts(
       const existing = byKey.get(existingKey)!;
       const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
       const remoteTime = Date.parse(rem.updatedAt || rem.createdAt || '') || 0;
+      const trialRank: Record<string, number> = {
+        eligible: 1,
+        claimed: 2,
+        consumed: 3,
+      };
+      const existingTrialRank = existing.proTrialStatus
+        ? trialRank[existing.proTrialStatus] ?? 0
+        : 0;
+      const remoteTrialRank = rem.proTrialStatus
+        ? trialRank[rem.proTrialStatus] ?? 0
+        : 0;
+      const mergedTrialStatus =
+        remoteTrialRank >= existingTrialRank
+          ? rem.proTrialStatus ?? existing.proTrialStatus
+          : existing.proTrialStatus;
+
       if (remoteTime >= existingTime || (existing.status === 'pending' && rem.status !== 'pending')) {
         const proExplicitlyCleared = rem.proStatus === 'none';
         byKey.set(existingKey, {
@@ -271,6 +297,7 @@ function mergeSchoolAccounts(
           npsn: rem.npsn && rem.npsn !== '00000000' ? rem.npsn : existing.npsn,
           email: rem.email || existing.email,
           phone: rem.phone || existing.phone,
+          recoveryProofHash: rem.recoveryProofHash || existing.recoveryProofHash,
           proStatus: rem.proStatus ?? existing.proStatus,
           proActivatedAt: proExplicitlyCleared
             ? rem.proActivatedAt
@@ -278,6 +305,12 @@ function mergeSchoolAccounts(
           proExpiresAt: proExplicitlyCleared
             ? rem.proExpiresAt
             : rem.proExpiresAt ?? existing.proExpiresAt,
+          proTrialStatus: mergedTrialStatus,
+          proTrialClaimedAt:
+            rem.proTrialClaimedAt ?? existing.proTrialClaimedAt,
+          proIsTrial: proExplicitlyCleared
+            ? undefined
+            : rem.proIsTrial ?? existing.proIsTrial,
           proRequestedAt: rem.proRequestedAt ?? existing.proRequestedAt,
           proPaymentMethod: rem.proPaymentMethod ?? existing.proPaymentMethod,
           proPaymentNote: rem.proPaymentNote ?? existing.proPaymentNote,
@@ -289,6 +322,12 @@ function mergeSchoolAccounts(
             rem.proPaymentProofMime ?? existing.proPaymentProofMime,
           proPaymentProofSizeBytes:
             rem.proPaymentProofSizeBytes ?? existing.proPaymentProofSizeBytes,
+        });
+      } else {
+        byKey.set(existingKey, {
+          ...existing,
+          recoveryProofHash: existing.recoveryProofHash || rem.recoveryProofHash,
+          proTrialStatus: mergedTrialStatus,
         });
       }
     }
@@ -360,6 +399,9 @@ export default function App() {
   );
   const [proBillingSettings, setProBillingSettings] =
     useState<ProBillingSettings>(() => loadGlobalProBillingSettings());
+  const [developerWhatsappNumber, setDeveloperWhatsappNumber] = useState<string>(
+    () => loadGlobalDeveloperWhatsapp()
+  );
   const [redirectLoginError, setRedirectLoginError] = useState<string | null>(
     null
   );
@@ -426,6 +468,8 @@ export default function App() {
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [lockedFeatureModal, setLockedFeatureModal] = useState<string | null>(null);
+  const [trialPromptSnoozedForId, setTrialPromptSnoozedForId] = useState<string | null>(null);
+  const [claimingProTrial, setClaimingProTrial] = useState(false);
 
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => ({
@@ -443,6 +487,12 @@ export default function App() {
   );
   const [probingQuota, setProbingQuota] = useState(false);
 
+  const deviceSessionId = useMemo(() => getDeviceSessionId(), []);
+  const [cloudSqlStatus, setCloudSqlStatus] =
+    useState<CloudSqlStatusState>('checking');
+  const [lastSqlSyncAt, setLastSqlSyncAt] = useState<string | null>(null);
+  const [cloudSqlError, setCloudSqlError] = useState<string | null>(null);
+
   const { isOnline, swReady } = useOnlineStatus();
   const wakeLock = useWakeLock();
 
@@ -452,8 +502,9 @@ export default function App() {
   const cloudHydratedRef = useRef<boolean>(false);
   const hydratedScopeRef = useRef<string>(initialScope);
   const intentionalLogoutRef = useRef<boolean>(false);
-  const syncedSchoolSigsRef = useRef<Map<string, string>>(new Map());
-  const syncedSupportMsgIdsRef = useRef<Set<string>>(new Set());
+  const lastSqlSyncTimeRef = useRef<string | null>(null);
+  const lastProcessedSignalMsRef = useRef<number>(0);
+  const sqlConfiguredRef = useRef<boolean>(false);
   const autoExpiredHandledRef = useRef<string>('');
   const authSessionRef = useRef<AuthSession | null>(authSession);
   authSessionRef.current = authSession;
@@ -707,9 +758,8 @@ export default function App() {
     saveGlobalProBillingSettings(proBillingSettings);
   }, [proBillingSettings]);
 
-  // Global app settings subscription & cross-device Netlify bootstrap (Firestore)
-  useEffect(() => {
-    const applyGlobalRemote = (remote: {
+  const applyGlobalRemote = useCallback(
+    (remote: {
       showAuthorCredit?: boolean;
       masterLogoDataUrl?: string | null;
       openingSoundPreset?: ChimePresetId;
@@ -718,6 +768,7 @@ export default function App() {
       appsScriptUrl?: string;
       spreadsheetUrl?: string;
       proBillingSettings?: ProBillingSettings;
+      developerWhatsappNumber?: string;
     }) => {
       if (typeof remote.showAuthorCredit === 'boolean') {
         setShowAuthorCredit(remote.showAuthorCredit);
@@ -757,6 +808,10 @@ export default function App() {
         setProBillingSettings(normalized);
         saveGlobalProBillingSettings(normalized);
       }
+      if (typeof remote.developerWhatsappNumber === 'string') {
+        setDeveloperWhatsappNumber(remote.developerWhatsappNumber);
+        saveGlobalDeveloperWhatsapp(remote.developerWhatsappNumber);
+      }
       if (remote.appsScriptUrl || remote.spreadsheetUrl) {
         setSyncConfig((prev) => ({
           ...prev,
@@ -764,21 +819,198 @@ export default function App() {
           spreadsheetUrl: prev.spreadsheetUrl || remote.spreadsheetUrl || '',
         }));
       }
-    };
+    },
+    []
+  );
 
-    void fetchGlobalSettingsFromFirestore()
-      .then((remote) => {
-        if (remote) applyGlobalRemote(remote);
-      })
-      .catch(() => {});
+  const applyHybridSyncData = useCallback(
+    (res: HybridSyncDataResponse) => {
+      sqlConfiguredRef.current = res.configured;
+      if (!res.configured) {
+        setCloudSqlStatus('unconfigured');
+        return;
+      }
+      if (!res.available) {
+        setCloudSqlStatus('error');
+        setCloudSqlError(res.error ?? 'Gagal memuat pembaruan dari Cloud SQL.');
+        return;
+      }
 
-    const unsub = subscribeGlobalSettings((remote) => {
-      applyGlobalRemote(remote);
+      setCloudSqlStatus('connected');
+      setCloudSqlError(null);
+      setLastSqlSyncAt(formatClock24(new Date()));
+      lastSqlSyncTimeRef.current = res.serverTime;
+
+      if (res.globalSettings) {
+        applyGlobalRemote(res.globalSettings);
+      }
+      if (res.accounts.length > 0) {
+        setSchoolAccounts((prev) => mergeSchoolAccounts(prev, res.accounts));
+      }
+      if (res.activities.length > 0) {
+        setSchoolActivities((prev) => mergeSchoolActivities(prev, res.activities));
+      }
+      if (res.supportMessages.length > 0) {
+        setSupportMessages((prev) =>
+          mergeSupportMessages(prev, res.supportMessages)
+        );
+      }
+
+      const activeSession = authSessionRef.current;
+      const expectedWorkspaceId =
+        activeSession?.role === 'master_admin'
+          ? 'master'
+          : activeSession?.role === 'school_admin'
+          ? activeSession.schoolId || activeSession.userId
+          : null;
+
+      if (
+        res.workspace &&
+        expectedWorkspaceId &&
+        res.workspace.schoolId === expectedWorkspaceId
+      ) {
+        const ws = res.workspace;
+        suppressCloudPushRef.current = true;
+        if (ws.schoolIdentity) {
+          setSchoolIdentity((prev) => ({
+            ...prev,
+            ...ws.schoolIdentity,
+          }));
+        }
+        if (ws.activeProfile) {
+          setActiveProfile(ws.activeProfile);
+        }
+        if (typeof ws.masterEnabled === 'boolean') {
+          setMasterEnabled(ws.masterEnabled);
+        }
+        if (ws.audioSettings) {
+          setAudioSettings((prev) => ({
+            ...prev,
+            ...ws.audioSettings,
+          }));
+        }
+        if (
+          ws.profileSchedules?.reguler &&
+          ws.profileSchedules?.ujian &&
+          ws.profileSchedules?.ramadhan
+        ) {
+          setProfileSchedules({
+            reguler: ws.profileSchedules.reguler,
+            ujian: ws.profileSchedules.ujian,
+            ramadhan: ws.profileSchedules.ramadhan,
+          });
+        } else if (ws.profileSchedules) {
+          setProfileSchedules((prev) => ({
+            ...prev,
+            ...ws.profileSchedules,
+          }));
+        }
+        if (Array.isArray(ws.customPresets)) {
+          setCustomPresets(ws.customPresets);
+        }
+        if (Array.isArray(ws.broadcastLog)) {
+          setBroadcastLog(ws.broadcastLog);
+        }
+        if (ws.appearanceSettings) {
+          setAppearance((prev) => ({
+            ...prev,
+            ...ws.appearanceSettings,
+            showAuthorCredit:
+              typeof res.globalSettings?.showAuthorCredit === 'boolean'
+                ? res.globalSettings.showAuthorCredit
+                : prev.showAuthorCredit,
+          }));
+        }
+        if (ws.syncConfig) {
+          setSyncConfig((prev) => ({
+            appsScriptUrl: ws.syncConfig?.appsScriptUrl || prev.appsScriptUrl,
+            spreadsheetUrl: ws.syncConfig?.spreadsheetUrl || prev.spreadsheetUrl,
+            autoSyncEnabled:
+              typeof ws.syncConfig?.autoSyncEnabled === 'boolean'
+                ? ws.syncConfig.autoSyncEnabled
+                : prev.autoSyncEnabled,
+          }));
+        }
+        window.setTimeout(() => {
+          suppressCloudPushRef.current = false;
+        }, 1700);
+      }
+    },
+    [applyGlobalRemote]
+  );
+
+  const pullHybridSyncData = useCallback(
+    async (full = false): Promise<HybridSyncDataResponse> => {
+      const res = await hybridFetchSyncData(
+        full ? null : lastSqlSyncTimeRef.current
+      );
+      applyHybridSyncData(res);
+      return res;
+    },
+    [applyHybridSyncData]
+  );
+
+  const triggerGlobalSyncSignal = useCallback(() => {
+    void emitFirestoreSyncSignal(deviceSessionId);
+  }, [deviceSessionId]);
+
+  // Hybrid Step 1: Initial Load from Cloud SQL PostgreSQL via Netlify Function
+  useEffect(() => {
+    if (!isOnline) return;
+    let active = true;
+    void pullHybridSyncData(true).then(() => {
+      if (active) {
+        cloudHydratedRef.current = true;
+      }
     });
-    return () => unsub();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [
+    isOnline,
+    authSession?.role,
+    authSession?.schoolId,
+    firebaseUid,
+    pullHybridSyncData,
+  ]);
 
-  // Cross-device automatic Apps Script sync on boot & online (Netlify / new browser)
+  // Hybrid Step 3: Realtime Firestore Signal Listener (sync_signals/global ONLY)
+  const hasSyncSession = Boolean(authSession || firebaseUid);
+  useEffect(() => {
+    if (!isOnline || !hasSyncSession) return;
+    const unsub = subscribeFirestoreSyncSignal(
+      (signal) => {
+        if (
+          !shouldProcessSyncSignal({
+            signalUpdatedBy: signal.updatedBy,
+            signalLastUpdatedMs: signal.lastUpdatedMs,
+            ownDeviceId: deviceSessionId,
+            lastProcessedSignalMs: lastProcessedSignalMsRef.current,
+          })
+        ) {
+          return;
+        }
+        lastProcessedSignalMsRef.current = signal.lastUpdatedMs;
+        void pullHybridSyncData(false);
+      },
+      () => {
+        // Quota or permission signal listener error handled gracefully (SQL poll continues)
+      }
+    );
+    return () => unsub();
+  }, [isOnline, hasSyncSession, deviceSessionId, pullHybridSyncData]);
+
+  // Background incremental Cloud SQL poll (?since=) for non-Firebase clients & safety
+  useEffect(() => {
+    if (!isOnline || cloudSqlStatus !== 'connected') return;
+    const intervalMs = activeView === 'support' ? 4000 : 12000;
+    const timer = window.setInterval(() => {
+      void pullHybridSyncData(false);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [isOnline, cloudSqlStatus, activeView, pullHybridSyncData]);
+
+  // Cross-device automatic Apps Script sync on boot & online (Fallback if Cloud SQL not yet configured)
   const bootAppsScriptUrl = syncConfig.appsScriptUrl;
   useEffect(() => {
     if (!isOnline || !isValidAppsScriptUrl(bootAppsScriptUrl)) return;
@@ -829,6 +1061,10 @@ export default function App() {
             );
             setProBillingSettings(normalized);
             saveGlobalProBillingSettings(normalized);
+          }
+          if (typeof schoolsRes.developerWhatsappNumber === 'string') {
+            setDeveloperWhatsappNumber(schoolsRes.developerWhatsappNumber);
+            saveGlobalDeveloperWhatsapp(schoolsRes.developerWhatsappNumber);
           }
         }
 
@@ -886,41 +1122,6 @@ export default function App() {
     };
   }, [isOnline, bootAppsScriptUrl, authSession?.role, authSession?.schoolId]);
 
-  // Periodically refresh School Admin's Pro subscription status from Firestore Lookup + Apps Script
-  useEffect(() => {
-    if (
-      !isOnline ||
-      !authSession ||
-      authSession.role !== 'school_admin' ||
-      !authSession.username
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    const syncSchoolProLookup = async () => {
-      try {
-        const fsLookup = await fetchSchoolAuthLookupFromFirestore(
-          authSession.username
-        ).catch(() => null);
-        if (!cancelled && fsLookup) {
-          setSchoolAccounts((prev) => mergeSchoolAccounts(prev, [fsLookup]));
-        }
-      } catch {
-        // Ignore transient offline errors
-      }
-    };
-
-    void syncSchoolProLookup();
-    const intervalId = window.setInterval(() => {
-      void syncSchoolProLookup();
-    }, 60000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
-    };
-  }, [isOnline, authSession?.role, authSession?.username]);
-
   // Surface Firestore quota-exceeded circuit breaker state cleanly in UI
   useEffect(() => {
     if (isFirestoreQuotaBlocked()) {
@@ -954,7 +1155,7 @@ export default function App() {
     };
   }, [firebaseUid]);
 
-  // Run a session-guarded live Firebase quota check when Master Admin opens Firebase & Spreadsheet
+  // Run a session-guarded live Firebase quota check when Master Admin opens Cloud SQL, Sinyal & Sheets
   useEffect(() => {
     if (
       !isMasterAdmin ||
@@ -977,28 +1178,10 @@ export default function App() {
     };
   }, [isMasterAdmin, isOnline, activeView, backupSubView, firebaseUid]);
 
-  // Firebase Auth & Master Admin Workspace Sync Listener
+  // Firebase Auth Listener (Authentication & Firestore Signal Identity ONLY)
   useEffect(() => {
-    let unsubWorkspace: (() => void) | null = null;
-    let unsubAccounts: (() => void) | null = null;
-    let unsubSupportThreads: (() => void) | null = null;
-
-    const unsubAuth = subscribeAuthUser(async (user) => {
-      if (unsubWorkspace) {
-        unsubWorkspace();
-        unsubWorkspace = null;
-      }
-      if (unsubAccounts) {
-        unsubAccounts();
-        unsubAccounts = null;
-      }
-      if (unsubSupportThreads) {
-        unsubSupportThreads();
-        unsubSupportThreads = null;
-      }
-
+    const unsubAuth = subscribeAuthUser((user) => {
       if (!user || !isMasterAdminEmail(user.email)) {
-        cloudHydratedRef.current = false;
         setFirebaseUid(null);
         setSyncStatus((prev) => ({
           ...prev,
@@ -1009,6 +1192,15 @@ export default function App() {
       }
 
       setFirebaseUid(user.uid);
+      setSyncStatus((prev) => ({
+        ...prev,
+        firestoreState: isFirestoreQuotaBlocked() ? 'error' : 'synced',
+        firestoreUserEmail: user.email ?? user.uid,
+        firestoreLastSyncedAt: formatClock24(new Date()),
+        firestoreError: isFirestoreQuotaBlocked()
+          ? getFirestoreQuotaNoticeMessage()
+          : null,
+      }));
 
       // Fallback session restore on mobile/tablet if Google OAuth redirect returned without getRedirectResult()
       if (!authSessionRef.current && !intentionalLogoutRef.current) {
@@ -1024,358 +1216,71 @@ export default function App() {
             });
           }
         }, 120);
-        return;
-      }
-
-      // Only hydrate Master Admin's workspace if the active app session is Master Admin
-      if (authSession?.role !== 'master_admin') {
-        return;
-      }
-
-      setSyncStatus((prev) => ({
-        ...prev,
-        firestoreState: 'syncing',
-        firestoreUserEmail: user.email ?? user.uid,
-        firestoreError: null,
-      }));
-
-      try {
-        const [
-          initial,
-          remoteAccounts,
-          remoteActivities,
-          remoteSupportMsgs,
-          existingGlobal,
-        ] = await Promise.all([
-          loadInitialCloudWorkspace(user.uid),
-          loadSchoolAccountsFromFirestore().catch(() => []),
-          loadSchoolActivitiesFromFirestore().catch(() => []),
-          loadAllSupportMessagesFromFirestore().catch(() => []),
-          fetchGlobalSettingsFromFirestore().catch(() => null),
-        ]);
-
-        if (remoteAccounts.length > 0) {
-          remoteAccounts.forEach((acc) => {
-            syncedSchoolSigsRef.current.set(
-              acc.id,
-              buildSchoolAccountSyncSignature(acc)
-            );
-          });
-          setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccounts));
-        }
-
-        if (remoteActivities.length > 0) {
-          setSchoolActivities((prev) =>
-            mergeSchoolActivities(prev, remoteActivities)
-          );
-        }
-
-        if (remoteSupportMsgs.length > 0) {
-          remoteSupportMsgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
-          setSupportMessages((prev) =>
-            mergeSupportMessages(prev, remoteSupportMsgs)
-          );
-        }
-
-        // Seed /appSettings/global ONLY on first-ever setup when it does not exist yet
-        if (!existingGlobal && !isFirestoreQuotaBlocked()) {
-          void pushGlobalSettingsToFirestore(
-            {
-              showAuthorCredit,
-              masterLogoDataUrl,
-              openingSoundPreset: openingSound.preset,
-              openingSoundDataUrl: openingSound.dataUrl,
-              openingSoundName: openingSound.name,
-              appsScriptUrl: syncConfig.appsScriptUrl,
-              spreadsheetUrl: syncConfig.spreadsheetUrl,
-              proBillingSettings,
-            },
-            'master_admin'
-          ).catch(() => {});
-        }
-
-        if (initial.workspace) {
-          suppressCloudPushRef.current = true;
-          if (initial.workspace.schoolIdentity) {
-            setSchoolIdentity((prev) => ({
-              ...prev,
-              ...initial.workspace?.schoolIdentity,
-            }));
-          }
-          if (initial.workspace.activeProfile) {
-            setActiveProfile(initial.workspace.activeProfile);
-          }
-          if (typeof initial.workspace.masterEnabled === 'boolean') {
-            setMasterEnabled(initial.workspace.masterEnabled);
-          }
-          if (initial.workspace.audioSettings) {
-            setAudioSettings((prev) => ({
-              ...prev,
-              ...initial.workspace?.audioSettings,
-            }));
-          }
-          if (initial.workspace.syncConfig) {
-            setSyncConfig((prev) => ({
-              appsScriptUrl:
-                initial.workspace?.syncConfig?.appsScriptUrl ||
-                prev.appsScriptUrl,
-              spreadsheetUrl:
-                initial.workspace?.syncConfig?.spreadsheetUrl ||
-                prev.spreadsheetUrl,
-              autoSyncEnabled:
-                typeof initial.workspace?.syncConfig?.autoSyncEnabled ===
-                'boolean'
-                  ? initial.workspace.syncConfig.autoSyncEnabled
-                  : prev.autoSyncEnabled,
-            }));
-          }
-          if (
-            initial.profileSchedules.reguler &&
-            initial.profileSchedules.ujian &&
-            initial.profileSchedules.ramadhan
-          ) {
-            setProfileSchedules({
-              reguler: initial.profileSchedules.reguler,
-              ujian: initial.profileSchedules.ujian,
-              ramadhan: initial.profileSchedules.ramadhan,
-            });
-          }
-          window.setTimeout(() => {
-            suppressCloudPushRef.current = false;
-          }, 1700);
-        } else if (!isFirestoreQuotaBlocked()) {
-          await pushSchoolWorkspaceToFirestore(user.uid, {
-            schoolIdentity,
-            activeProfile,
-            masterEnabled,
-            audioSettings,
-            syncConfig,
-          });
-          await pushProfileSchedulesToFirestore(user.uid, profileSchedules);
-        }
-
-        cloudHydratedRef.current = true;
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: isFirestoreQuotaBlocked() ? 'error' : 'synced',
-          firestoreLastSyncedAt: formatClock24(new Date()),
-          firestoreError: isFirestoreQuotaBlocked()
-            ? getFirestoreQuotaNoticeMessage()
-            : prev.firestoreError,
-        }));
-
-        unsubWorkspace = subscribeSchoolWorkspace(
-          user.uid,
-          (remote) => {
-            suppressCloudPushRef.current = true;
-            if (remote.schoolIdentity) {
-              setSchoolIdentity((prev) => ({
-                ...prev,
-                ...remote.schoolIdentity,
-              }));
-            }
-            if (remote.activeProfile) {
-              setActiveProfile(remote.activeProfile);
-            }
-            if (typeof remote.masterEnabled === 'boolean') {
-              setMasterEnabled(remote.masterEnabled);
-            }
-            if (remote.audioSettings) {
-              setAudioSettings((prev) => ({
-                ...prev,
-                ...remote.audioSettings,
-              }));
-            }
-            window.setTimeout(() => {
-              suppressCloudPushRef.current = false;
-            }, 1700);
-          },
-          (err) => {
-            setSyncStatus((prev) => ({
-              ...prev,
-              firestoreState: 'error',
-              firestoreError: err.message,
-            }));
-          }
-        );
-        unsubAccounts = subscribeSchoolAccountsFirestore(
-          (remoteAccs) => {
-            if (remoteAccs.length > 0) {
-              remoteAccs.forEach((acc) => {
-                syncedSchoolSigsRef.current.set(
-                  acc.id,
-                  buildSchoolAccountSyncSignature(acc)
-                );
-              });
-              setSchoolAccounts((prev) => mergeSchoolAccounts(prev, remoteAccs));
-            }
-          },
-          (err) => {
-            setSyncStatus((prev) => ({
-              ...prev,
-              firestoreState: 'error',
-              firestoreError: err.message,
-            }));
-          }
-        );
-
-        unsubSupportThreads = subscribeSupportThreadsFirestore(() => {
-          void loadAllSupportMessagesFromFirestore()
-            .then((msgs) => {
-              if (msgs.length > 0) {
-                msgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
-                setSupportMessages((prev) => mergeSupportMessages(prev, msgs));
-              }
-            })
-            .catch(() => {});
-        });
-      } catch (err) {
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: 'error',
-          firestoreError:
-            err instanceof Error
-              ? err.message
-              : 'Gagal menghubungkan ke Firestore.',
-        }));
       }
     });
 
-    return () => {
-      unsubAuth();
-      if (unsubWorkspace) unsubWorkspace();
-      if (unsubAccounts) unsubAccounts();
-      if (unsubSupportThreads) unsubSupportThreads();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authSession?.role]);
+    return () => unsubAuth();
+  }, []);
 
-  // Firestore active thread realtime message stream for Master Admin
+  // Automatic Debounced Sync -> Cloud SQL PostgreSQL (Master Admin & School Admin Workspaces)
   useEffect(() => {
     if (
-      !isMasterAdmin ||
-      !firebaseUid ||
+      !authSession ||
       !isOnline ||
-      activeView !== 'support' ||
-      !selectedSupportSchoolId
-    ) {
-      return;
-    }
-
-    const unsub = subscribeThreadMessagesFirestore(
-      selectedSupportSchoolId,
-      (msgs) => {
-        if (msgs.length > 0) {
-          msgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
-          setSupportMessages((prev) => mergeSupportMessages(prev, msgs));
-        }
-      }
-    );
-    return () => unsub();
-  }, [
-    isMasterAdmin,
-    firebaseUid,
-    isOnline,
-    activeView,
-    selectedSupportSchoolId,
-  ]);
-
-  // Keep Firestore schoolAccounts + schoolAuthLookup in sync ONLY when business fields actually change
-  useEffect(() => {
-    if (
-      !isMasterAdmin ||
-      !firebaseUid ||
-      !isOnline ||
-      !syncConfig.autoSyncEnabled ||
-      isFirestoreQuotaBlocked()
-    ) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (isFirestoreQuotaBlocked()) return;
-      for (const acc of schoolAccounts) {
-        const sig = buildSchoolAccountSyncSignature(acc);
-        if (syncedSchoolSigsRef.current.get(acc.id) === sig) continue;
-        syncedSchoolSigsRef.current.set(acc.id, sig);
-        void pushSchoolAccountToFirestore(acc).catch((err) => {
-          if (!isFirestoreQuotaError(err) && !isFirestoreQuotaBlocked()) {
-            syncedSchoolSigsRef.current.delete(acc.id);
-          } else {
-            setSyncStatus((prev) => ({
-              ...prev,
-              firestoreState: 'error',
-              firestoreError:
-                err instanceof Error
-                  ? err.message
-                  : getFirestoreQuotaNoticeMessage(),
-            }));
-          }
-        });
-      }
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [isMasterAdmin, firebaseUid, isOnline, syncConfig.autoSyncEnabled, schoolAccounts]);
-
-  // Automatic Debounced Sync -> Firebase Firestore (Master Admin ONLY)
-  useEffect(() => {
-    if (
-      !isMasterAdmin ||
-      !firebaseUid ||
+      !sqlConfiguredRef.current ||
       !cloudHydratedRef.current ||
       !syncConfig.autoSyncEnabled ||
-      suppressCloudPushRef.current ||
-      isFirestoreQuotaBlocked()
+      suppressCloudPushRef.current
     ) {
       return;
     }
 
+    const targetWorkspaceId =
+      authSession.role === 'master_admin'
+        ? 'master'
+        : authSession.schoolId || authSession.userId;
+    if (!targetWorkspaceId) return;
+
     const timer = window.setTimeout(async () => {
-      if (isFirestoreQuotaBlocked()) return;
-      setSyncStatus((prev) => ({
-        ...prev,
-        firestoreState: isOnline ? 'syncing' : 'offline_queued',
-      }));
-      try {
-        await pushSchoolWorkspaceToFirestore(firebaseUid, {
-          schoolIdentity,
-          activeProfile,
-          masterEnabled,
-          audioSettings,
-          syncConfig,
-        });
-        await pushProfileSchedulesToFirestore(firebaseUid, profileSchedules);
-        if (!isFirestoreQuotaBlocked()) {
-          setSyncStatus((prev) => ({
-            ...prev,
-            firestoreState: isOnline ? 'synced' : 'offline_queued',
-            firestoreLastSyncedAt: formatClock24(new Date()),
-            firestoreError: null,
-          }));
-        }
-      } catch (err) {
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: 'error',
-          firestoreError:
-            err instanceof Error ? err.message : 'Gagal auto-sync Firestore.',
-        }));
+      const res = await hybridSaveWorkspace({
+        schoolId: targetWorkspaceId,
+        schoolIdentity,
+        activeProfile,
+        masterEnabled,
+        audioSettings,
+        profileSchedules,
+        customPresets,
+        broadcastLog: broadcastLog.slice(0, 60),
+        appearanceSettings: appearance,
+        syncConfig,
+      });
+      if (res.ok) {
+        setCloudSqlStatus('connected');
+        setLastSqlSyncAt(formatClock24(new Date()));
+        setCloudSqlError(null);
+        triggerGlobalSyncSignal();
+      } else if (res.configured && res.error) {
+        setCloudSqlError(res.error);
       }
-    }, 1500);
+    }, 1400);
 
     return () => window.clearTimeout(timer);
   }, [
-    isMasterAdmin,
-    firebaseUid,
+    authSession,
+    isOnline,
+    syncConfig,
     schoolIdentity,
     activeProfile,
     masterEnabled,
     audioSettings,
     profileSchedules,
-    syncConfig,
-    isOnline,
+    customPresets,
+    broadcastLog,
+    appearance,
+    triggerGlobalSyncSignal,
   ]);
 
-  // Automatic Debounced Sync -> Google Apps Script & Google Spreadsheet (Master Admin)
+  // Automatic Debounced Sync -> Google Apps Script & Google Spreadsheet (Master Admin Fallback)
   useEffect(() => {
     if (
       !isMasterAdmin ||
@@ -1407,6 +1312,7 @@ export default function App() {
         schoolAccounts,
         schoolActivities,
         proBillingSettings,
+        developerWhatsappNumber,
         supportMessages: supportMessages.slice(-200),
       });
 
@@ -1452,6 +1358,7 @@ export default function App() {
     schoolAccounts,
     schoolActivities,
     proBillingSettings,
+    developerWhatsappNumber,
     isOnline,
   ]);
 
@@ -1548,7 +1455,7 @@ export default function App() {
         ...prev,
         firestoreState: 'error',
         firestoreError: isUnauthorizedDomain
-          ? `Domain "${host}" belum didaftarkan di Firebase Console → Authentication → Settings → Authorized Domains. Sementara itu, Google Apps Script + Spreadsheet tetap aktif tanpa login.`
+          ? `Domain "${host}" belum didaftarkan di Firebase Console → Authentication → Settings → Authorized Domains.`
           : msg,
       }));
     }
@@ -1565,27 +1472,20 @@ export default function App() {
       firestoreError: null,
     }));
     await resetFirestoreQuotaBlockAndReconnect();
-    if (firebaseUid && isMasterAdmin) {
-      try {
-        await loadSchoolAccountsFromFirestore();
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: 'synced',
-          firestoreLastSyncedAt: formatClock24(new Date()),
-          firestoreError: null,
-        }));
-      } catch (err) {
-        setSyncStatus((prev) => ({
-          ...prev,
-          firestoreState: 'error',
-          firestoreError:
-            err instanceof Error
-              ? err.message
-              : getFirestoreQuotaNoticeMessage(),
-        }));
-      }
+    const report = await probeFirestoreLiveQuota(firebaseUid, {
+      checkWrite: Boolean(firebaseUid),
+      forceWriteProbe: true,
+    });
+    setQuotaReport(report);
+    if (report.overallStatus === 'available' && firebaseUid) {
+      setSyncStatus((prev) => ({
+        ...prev,
+        firestoreState: 'synced',
+        firestoreLastSyncedAt: formatClock24(new Date()),
+        firestoreError: null,
+      }));
     }
-  }, [firebaseUid, isMasterAdmin]);
+  }, [firebaseUid]);
 
   const handleProbeFirestoreQuota = useCallback(async () => {
     setProbingQuota(true);
@@ -1696,6 +1596,10 @@ export default function App() {
         setProBillingSettings(normalized);
         saveGlobalProBillingSettings(normalized);
       }
+      if (typeof res.data.developerWhatsappNumber === 'string') {
+        setDeveloperWhatsappNumber(res.data.developerWhatsappNumber);
+        saveGlobalDeveloperWhatsapp(res.data.developerWhatsappNumber);
+      }
       if (Array.isArray(res.data.supportMessages)) {
         setSupportMessages((prev) =>
           mergeSupportMessages(prev, res.data?.supportMessages ?? [])
@@ -1737,11 +1641,13 @@ export default function App() {
       if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
         void logActivityToAppsScript(syncConfig.appsScriptUrl, entry);
       }
-      if (firebaseUid && syncConfig.autoSyncEnabled) {
-        void pushSchoolActivityToFirestore(entry).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        void hybridLogSchoolActivity(entry).then((res) => {
+          if (res.ok) triggerGlobalSyncSignal();
+        });
       }
     },
-    [authSession, syncConfig.appsScriptUrl, syncConfig.autoSyncEnabled, firebaseUid]
+    [authSession, syncConfig.appsScriptUrl, isOnline, triggerGlobalSyncSignal]
   );
 
   // Auth & School Registry Handlers
@@ -1751,22 +1657,16 @@ export default function App() {
     }
     if (!isOnline) return '';
     try {
-      const globalRemote = await fetchGlobalSettingsFromFirestore();
-      const fetchedUrl = globalRemote?.appsScriptUrl?.trim() ?? '';
+      const sqlRes = await pullHybridSyncData(false);
+      const fetchedUrl = sqlRes.globalSettings?.appsScriptUrl?.trim() ?? '';
       if (isValidAppsScriptUrl(fetchedUrl)) {
-        setSyncConfig((prev) => ({
-          ...prev,
-          appsScriptUrl: prev.appsScriptUrl || fetchedUrl,
-          spreadsheetUrl:
-            prev.spreadsheetUrl || globalRemote?.spreadsheetUrl || '',
-        }));
         return fetchedUrl;
       }
     } catch {
       // Ignore network fallback failure
     }
     return '';
-  }, [isOnline, syncConfig.appsScriptUrl]);
+  }, [isOnline, syncConfig.appsScriptUrl, pullHybridSyncData]);
 
   const handleRegisterSchool = useCallback(
     async (newAccount: SchoolAccount) => {
@@ -1775,27 +1675,31 @@ export default function App() {
         type: 'school_accounts_updated',
         accounts: [newAccount],
       });
+      if (isOnline) {
+        const sqlRes = await hybridRegisterSchoolAccount(newAccount);
+        if (sqlRes.ok) {
+          if (sqlRes.account) {
+            setSchoolAccounts((prev) => mergeSchoolAccounts(prev, [sqlRes.account!]));
+          }
+          triggerGlobalSyncSignal();
+        }
+      }
       const resolvedUrl = await resolveActiveAppsScriptUrl();
       if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
         await registerSchoolToAppsScript(resolvedUrl, newAccount).catch(() => {});
       }
-      if (firebaseUid && isMasterAdmin) {
-        void pushSchoolAccountToFirestore(newAccount).catch(() => {});
-      }
     },
-    [resolveActiveAppsScriptUrl, isOnline, firebaseUid, isMasterAdmin]
+    [resolveActiveAppsScriptUrl, isOnline, triggerGlobalSyncSignal]
   );
 
   const handleSyncAccountsLookup = useCallback(
-    async (identifier?: string): Promise<SchoolAccount[]> => {
+    async (_identifier?: string): Promise<SchoolAccount[]> => {
       let merged = loadSchoolAccounts();
 
-      if (isOnline && identifier?.trim()) {
-        const fsLookup = await fetchSchoolAuthLookupFromFirestore(
-          identifier
-        ).catch(() => null);
-        if (fsLookup) {
-          merged = mergeSchoolAccounts(merged, [fsLookup]);
+      if (isOnline) {
+        const sqlRes = await pullHybridSyncData(true).catch(() => null);
+        if (sqlRes?.available && sqlRes.accounts.length > 0) {
+          merged = mergeSchoolAccounts(merged, sqlRes.accounts);
         }
       }
 
@@ -1836,13 +1740,17 @@ export default function App() {
             setProBillingSettings(normalized);
             saveGlobalProBillingSettings(normalized);
           }
+          if (typeof res.developerWhatsappNumber === 'string') {
+            setDeveloperWhatsappNumber(res.developerWhatsappNumber);
+            saveGlobalDeveloperWhatsapp(res.developerWhatsappNumber);
+          }
         }
       }
 
       setSchoolAccounts(merged);
       return merged;
     },
-    [isOnline, resolveActiveAppsScriptUrl]
+    [isOnline, resolveActiveAppsScriptUrl, pullHybridSyncData]
   );
 
   const handleRefreshRegistry = useCallback(async () => {
@@ -1850,19 +1758,12 @@ export default function App() {
     try {
       let merged = loadSchoolAccounts();
       let mergedActs = loadSchoolActivities();
-      if (firebaseUid && isMasterAdmin) {
-        const [fsAccounts, fsActs] = await Promise.all([
-          loadSchoolAccountsFromFirestore().catch(() => []),
-          loadSchoolActivitiesFromFirestore().catch(() => []),
-        ]);
-        fsAccounts.forEach((acc) => {
-          syncedSchoolSigsRef.current.set(
-            acc.id,
-            buildSchoolAccountSyncSignature(acc)
-          );
-        });
-        merged = mergeSchoolAccounts(merged, fsAccounts);
-        mergedActs = mergeSchoolActivities(mergedActs, fsActs);
+      if (isOnline) {
+        const sqlRes = await pullHybridSyncData(true).catch(() => null);
+        if (sqlRes?.available) {
+          merged = mergeSchoolAccounts(merged, sqlRes.accounts);
+          mergedActs = mergeSchoolActivities(mergedActs, sqlRes.activities);
+        }
       }
       const resolvedUrl = await resolveActiveAppsScriptUrl();
       if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
@@ -1879,17 +1780,13 @@ export default function App() {
             setProBillingSettings(normalized);
             saveGlobalProBillingSettings(normalized);
           }
+          if (typeof sheetRes.developerWhatsappNumber === 'string') {
+            setDeveloperWhatsappNumber(sheetRes.developerWhatsappNumber);
+            saveGlobalDeveloperWhatsapp(sheetRes.developerWhatsappNumber);
+          }
         }
         if (actRes.ok) {
           mergedActs = mergeSchoolActivities(mergedActs, actRes.activities);
-        }
-      }
-      if (isOnline && authSession?.role === 'school_admin' && authSession.username) {
-        const fsSelf = await fetchSchoolAuthLookupFromFirestore(
-          authSession.username
-        ).catch(() => null);
-        if (fsSelf) {
-          merged = mergeSchoolAccounts(merged, [fsSelf]);
         }
       }
       setSchoolAccounts(merged);
@@ -1897,30 +1794,32 @@ export default function App() {
     } finally {
       setRegistrySyncing(false);
     }
-  }, [firebaseUid, isMasterAdmin, isOnline, resolveActiveAppsScriptUrl, authSession?.role, authSession?.username]);
+  }, [isOnline, resolveActiveAppsScriptUrl, pullHybridSyncData]);
 
   const handleUpdateSchoolStatus = useCallback(
     (schoolId: string, nextStatus: SchoolApprovalStatus) => {
       const nowIso = new Date().toISOString();
       const target = schoolAccounts.find((acc) => acc.id === schoolId);
       const updatedAccount: SchoolAccount | null = target
-        ? {
-            ...target,
-            status: nextStatus,
-            updatedAt: nowIso,
-            approvedAt: nextStatus === 'approved' ? nowIso : target.approvedAt,
-          }
+        ? nextStatus === 'approved'
+          ? markAccountApprovedWithTrial(target, nowIso)
+          : {
+              ...target,
+              status: nextStatus,
+              updatedAt: nowIso,
+            }
         : null;
 
       setSchoolAccounts((prev) =>
         prev.map((acc) => {
           if (acc.id !== schoolId) return acc;
-          return {
-            ...acc,
-            status: nextStatus,
-            updatedAt: nowIso,
-            approvedAt: nextStatus === 'approved' ? nowIso : acc.approvedAt,
-          };
+          return nextStatus === 'approved'
+            ? markAccountApprovedWithTrial(acc, nowIso)
+            : {
+                ...acc,
+                status: nextStatus,
+                updatedAt: nowIso,
+              };
         })
       );
 
@@ -1930,29 +1829,147 @@ export default function App() {
           accounts: [updatedAccount],
         });
       }
-      if (updatedAccount && firebaseUid && isMasterAdmin) {
-        void pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        void hybridUpdateSchoolStatus(schoolId, nextStatus).then((res) => {
+          if (res.ok) {
+            if (res.account) {
+              setSchoolAccounts((prev) => mergeSchoolAccounts(prev, [res.account!]));
+            }
+            triggerGlobalSyncSignal();
+          }
+        });
       }
       if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
         void updateSchoolStatusInAppsScript(
           syncConfig.appsScriptUrl,
           schoolId,
-          nextStatus
+          nextStatus,
+          updatedAccount?.proTrialStatus
         );
       }
     },
-    [schoolAccounts, firebaseUid, isMasterAdmin, syncConfig.appsScriptUrl]
+    [schoolAccounts, isOnline, syncConfig.appsScriptUrl, triggerGlobalSyncSignal]
+  );
+
+  const handleResetSchoolPassword = useCallback(
+    async (input: {
+      username: string;
+      npsn: string;
+      email: string;
+      newPassword: string;
+    }): Promise<{ ok: boolean; message: string }> => {
+      const nextPasswordHash = await hashPassword(input.newPassword);
+
+      if (isOnline) {
+        const sqlRes = await hybridResetSchoolPassword({
+          username: input.username.trim(),
+          npsn: input.npsn.trim(),
+          email: input.email.trim().toLowerCase(),
+          newPasswordHash: nextPasswordHash,
+        });
+        if (sqlRes.configured) {
+          if (!sqlRes.ok) {
+            return {
+              ok: false,
+              message:
+                sqlRes.error ||
+                'Kombinasi Username, NPSN, dan Email tidak cocok dengan data pendaftaran sekolah.',
+            };
+          }
+          if (sqlRes.account) {
+            setSchoolAccounts((prev) =>
+              mergeSchoolAccounts(prev, [sqlRes.account!])
+            );
+            broadcastRealtimeEvent({
+              type: 'school_accounts_updated',
+              accounts: [sqlRes.account],
+            });
+          }
+          triggerGlobalSyncSignal();
+          return {
+            ok: true,
+            message:
+              'Password berhasil diperbarui! Silakan masuk menggunakan username dan password baru Anda.',
+          };
+        }
+      }
+
+      const freshAccounts = await handleSyncAccountsLookup(input.username);
+      const cleanUsernameSlug = normalizeUsernameSlug(input.username);
+      const matched = freshAccounts.find(
+        (acc) => normalizeUsernameSlug(acc.username) === cleanUsernameSlug
+      );
+
+      const verification = await verifySchoolPasswordResetCredentials(matched, {
+        username: input.username,
+        npsn: input.npsn,
+        email: input.email,
+      });
+      if (!verification.ok || !matched) {
+        return {
+          ok: false,
+          message:
+            verification.message ||
+            'Kombinasi Username, NPSN, dan Email tidak cocok dengan data pendaftaran sekolah.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedAccount: SchoolAccount = {
+        ...matched,
+        passwordHash: nextPasswordHash,
+        updatedAt: nowIso,
+      };
+
+      setSchoolAccounts((prev) => {
+        const exists = prev.some((acc) => acc.id === updatedAccount.id);
+        const nextList = exists
+          ? prev.map((acc) => (acc.id === updatedAccount.id ? updatedAccount : acc))
+          : [updatedAccount, ...prev];
+        saveSchoolAccounts(nextList);
+        return nextList;
+      });
+
+      broadcastRealtimeEvent({
+        type: 'school_accounts_updated',
+        accounts: [updatedAccount],
+      });
+
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        await resetSchoolPasswordInAppsScript(resolvedUrl, {
+          username: updatedAccount.username,
+          npsn: input.npsn.trim(),
+          email: input.email.trim().toLowerCase(),
+          passwordHash: nextPasswordHash,
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
+
+      return {
+        ok: true,
+        message:
+          'Password berhasil diperbarui! Silakan masuk menggunakan username dan password baru Anda.',
+      };
+    },
+    [
+      handleSyncAccountsLookup,
+      resolveActiveAppsScriptUrl,
+      isOnline,
+      triggerGlobalSyncSignal,
+    ]
   );
 
   const handleDeleteSchoolAccount = useCallback(
     (schoolId: string) => {
-      const target = schoolAccounts.find((acc) => acc.id === schoolId);
       setSchoolAccounts((prev) => prev.filter((acc) => acc.id !== schoolId));
-      if (firebaseUid && isMasterAdmin) {
-        void deleteSchoolAccountFromFirestore(schoolId, target).catch(() => {});
+      if (isOnline && isMasterAdmin && sqlConfiguredRef.current) {
+        void hybridDeleteSchoolAccount(schoolId).then((res) => {
+          if (res.ok) triggerGlobalSyncSignal();
+        });
       }
     },
-    [schoolAccounts, firebaseUid, isMasterAdmin]
+    [isOnline, isMasterAdmin, triggerGlobalSyncSignal]
   );
 
   const handleSubmitProPaymentProof = useCallback(
@@ -2014,6 +2031,20 @@ export default function App() {
         `Mengirim bukti pembayaran Mode Pro (${payload.methodTitle} · ${payload.proofName})`
       );
 
+      if (isOnline && sqlConfiguredRef.current) {
+        const sqlRes = await hybridSubmitProPayment({
+          schoolId: targetId,
+          methodId: payload.methodId,
+          methodTitle: payload.methodTitle,
+          note: payload.note || payload.methodTitle,
+          proofDataUrl: payload.proofDataUrl,
+          proofName: payload.proofName,
+          proofMime: payload.proofMime,
+          proofSizeBytes: payload.proofSizeBytes,
+        });
+        if (sqlRes.ok) triggerGlobalSyncSignal();
+      }
+
       const resolvedUrl = await resolveActiveAppsScriptUrl();
       if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
         await submitProPaymentToAppsScript(resolvedUrl, targetId, {
@@ -2030,7 +2061,13 @@ export default function App() {
         }).catch(() => {});
       }
     },
-    [authSession, isOnline, recordSchoolActivity, resolveActiveAppsScriptUrl]
+    [
+      authSession,
+      isOnline,
+      recordSchoolActivity,
+      resolveActiveAppsScriptUrl,
+      triggerGlobalSyncSignal,
+    ]
   );
 
   const handleActivateProMode = useCallback(
@@ -2039,28 +2076,39 @@ export default function App() {
       const nowIso = new Date().toISOString();
       const expiresIso = computeProExpiryIso(nowIso);
       const target = schoolAccounts.find((acc) => acc.id === schoolId);
+      const nextTrialStatus =
+        target?.proTrialStatus === 'claimed' || target?.proTrialStatus === 'eligible'
+          ? ('consumed' as const)
+          : target?.proTrialStatus;
       const updatedAccount: SchoolAccount | null = target
         ? {
             ...target,
             proStatus: 'active',
             proActivatedAt: nowIso,
             proExpiresAt: expiresIso,
+            proIsTrial: false,
+            ...(nextTrialStatus ? { proTrialStatus: nextTrialStatus } : {}),
             updatedAt: nowIso,
           }
         : null;
 
       setSchoolAccounts((prev) =>
-        prev.map((acc) =>
-          acc.id === schoolId
-            ? {
-                ...acc,
-                proStatus: 'active',
-                proActivatedAt: nowIso,
-                proExpiresAt: expiresIso,
-                updatedAt: nowIso,
-              }
-            : acc
-        )
+        prev.map((acc) => {
+          if (acc.id !== schoolId) return acc;
+          const accTrial =
+            acc.proTrialStatus === 'claimed' || acc.proTrialStatus === 'eligible'
+              ? ('consumed' as const)
+              : acc.proTrialStatus;
+          return {
+            ...acc,
+            proStatus: 'active',
+            proActivatedAt: nowIso,
+            proExpiresAt: expiresIso,
+            proIsTrial: false,
+            ...(accTrial ? { proTrialStatus: accTrial } : {}),
+            updatedAt: nowIso,
+          };
+        })
       );
 
       if (updatedAccount) {
@@ -2069,8 +2117,14 @@ export default function App() {
           accounts: [updatedAccount],
         });
       }
-      if (updatedAccount && firebaseUid) {
-        await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        const sqlRes = await hybridUpdateSchoolPro({
+          schoolId,
+          proStatus: 'active',
+          proActivatedAt: nowIso,
+          proExpiresAt: expiresIso,
+        });
+        if (sqlRes.ok) triggerGlobalSyncSignal();
       }
       if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
         await updateSchoolProStatusInAppsScript(
@@ -2085,7 +2139,13 @@ export default function App() {
         ).catch(() => {});
       }
     },
-    [isMasterAdmin, schoolAccounts, firebaseUid, syncConfig.appsScriptUrl]
+    [
+      isMasterAdmin,
+      schoolAccounts,
+      isOnline,
+      syncConfig.appsScriptUrl,
+      triggerGlobalSyncSignal,
+    ]
   );
 
   const handleDeactivateProMode = useCallback(
@@ -2093,28 +2153,39 @@ export default function App() {
       if (!isMasterAdmin) return;
       const nowIso = new Date().toISOString();
       const target = schoolAccounts.find((acc) => acc.id === schoolId);
+      const nextTrialStatus =
+        target?.proTrialStatus === 'claimed'
+          ? ('consumed' as const)
+          : target?.proTrialStatus;
       const updatedAccount: SchoolAccount | null = target
         ? {
             ...target,
             proStatus: 'none',
             proActivatedAt: undefined,
             proExpiresAt: undefined,
+            proIsTrial: false,
+            ...(nextTrialStatus ? { proTrialStatus: nextTrialStatus } : {}),
             updatedAt: nowIso,
           }
         : null;
 
       setSchoolAccounts((prev) =>
-        prev.map((acc) =>
-          acc.id === schoolId
-            ? {
-                ...acc,
-                proStatus: 'none',
-                proActivatedAt: undefined,
-                proExpiresAt: undefined,
-                updatedAt: nowIso,
-              }
-            : acc
-        )
+        prev.map((acc) => {
+          if (acc.id !== schoolId) return acc;
+          const accTrial =
+            acc.proTrialStatus === 'claimed'
+              ? ('consumed' as const)
+              : acc.proTrialStatus;
+          return {
+            ...acc,
+            proStatus: 'none',
+            proActivatedAt: undefined,
+            proExpiresAt: undefined,
+            proIsTrial: false,
+            ...(accTrial ? { proTrialStatus: accTrial } : {}),
+            updatedAt: nowIso,
+          };
+        })
       );
 
       if (updatedAccount) {
@@ -2123,8 +2194,14 @@ export default function App() {
           accounts: [updatedAccount],
         });
       }
-      if (updatedAccount && firebaseUid) {
-        await pushSchoolAccountToFirestore(updatedAccount).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        const sqlRes = await hybridUpdateSchoolPro({
+          schoolId,
+          proStatus: 'none',
+          proActivatedAt: null,
+          proExpiresAt: null,
+        });
+        if (sqlRes.ok) triggerGlobalSyncSignal();
       }
       if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
         await updateSchoolProStatusInAppsScript(
@@ -2139,8 +2216,75 @@ export default function App() {
         ).catch(() => {});
       }
     },
-    [isMasterAdmin, schoolAccounts, firebaseUid, syncConfig.appsScriptUrl]
+    [
+      isMasterAdmin,
+      schoolAccounts,
+      isOnline,
+      syncConfig.appsScriptUrl,
+      triggerGlobalSyncSignal,
+    ]
   );
+
+  const handleClaimProTrial = useCallback(async () => {
+    if (
+      !authSession ||
+      authSession.role !== 'school_admin' ||
+      !currentSchoolAccount
+    ) {
+      return;
+    }
+    if (!isAccountEligibleForProTrial(currentSchoolAccount)) {
+      return;
+    }
+    setClaimingProTrial(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedAccount = applyProTrialClaim(currentSchoolAccount, nowIso);
+
+      setSchoolAccounts((prev) => {
+        const nextList = prev.map((acc) =>
+          acc.id === currentSchoolAccount.id ? updatedAccount : acc
+        );
+        saveSchoolAccounts(nextList);
+        return nextList;
+      });
+      setTrialPromptSnoozedForId(null);
+
+      broadcastRealtimeEvent({
+        type: 'school_accounts_updated',
+        accounts: [updatedAccount],
+      });
+
+      recordSchoolActivity(
+        'pro_activation',
+        `Mengaktifkan Demo Gratis Mode Pro 7 Hari (${updatedAccount.schoolName})`
+      );
+
+      if (isOnline && sqlConfiguredRef.current) {
+        const sqlRes = await hybridClaimProTrial(updatedAccount.id);
+        if (sqlRes.ok) triggerGlobalSyncSignal();
+      }
+
+      const resolvedUrl = await resolveActiveAppsScriptUrl();
+      if (isOnline && isValidAppsScriptUrl(resolvedUrl)) {
+        await claimProTrialToAppsScript(resolvedUrl, updatedAccount.id, {
+          proActivatedAt: updatedAccount.proActivatedAt || nowIso,
+          proExpiresAt: updatedAccount.proExpiresAt || '',
+          proTrialClaimedAt: updatedAccount.proTrialClaimedAt || nowIso,
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
+    } finally {
+      setClaimingProTrial(false);
+    }
+  }, [
+    authSession,
+    currentSchoolAccount,
+    recordSchoolActivity,
+    resolveActiveAppsScriptUrl,
+    isOnline,
+    triggerGlobalSyncSignal,
+  ]);
 
   // Realtime Support Chat Handlers & Adaptive Cross-Device Sync
   const handleSyncSupportMessages = useCallback(
@@ -2150,13 +2294,10 @@ export default function App() {
       try {
         let merged = loadSupportMessages();
 
-        if (!silent && isMasterAdmin && firebaseUid && isOnline) {
-          const fsMsgs = await loadAllSupportMessagesFromFirestore().catch(
-            () => []
-          );
-          if (fsMsgs.length > 0) {
-            fsMsgs.forEach((m) => syncedSupportMsgIdsRef.current.add(m.id));
-            merged = mergeSupportMessages(merged, fsMsgs);
+        if (isOnline) {
+          const sqlRes = await pullHybridSyncData(false).catch(() => null);
+          if (sqlRes?.available && sqlRes.supportMessages.length > 0) {
+            merged = mergeSupportMessages(merged, sqlRes.supportMessages);
           }
         }
 
@@ -2171,21 +2312,8 @@ export default function App() {
           ).catch(() => ({ ok: false, messages: [] as SupportChatMessage[] }));
           if (sheetRes.ok && sheetRes.messages.length > 0) {
             merged = mergeSupportMessages(merged, sheetRes.messages);
-            if (isMasterAdmin && firebaseUid && !isFirestoreQuotaBlocked()) {
-              for (const m of sheetRes.messages) {
-                if (!syncedSupportMsgIdsRef.current.has(m.id)) {
-                  syncedSupportMsgIdsRef.current.add(m.id);
-                  void pushSupportMessageToFirestore(m).catch(() => {
-                    if (!isFirestoreQuotaBlocked()) {
-                      syncedSupportMsgIdsRef.current.delete(m.id);
-                    }
-                  });
-                }
-              }
-            }
           }
 
-          // For Master Admin: keep pending account & Pro notification counts fresh across devices
           if (isMasterAdmin) {
             const accRes = await fetchSchoolsFromAppsScript(resolvedUrl).catch(
               () => ({ ok: false, accounts: [] as SchoolAccount[] })
@@ -2206,9 +2334,9 @@ export default function App() {
     [
       authSession,
       isMasterAdmin,
-      firebaseUid,
       isOnline,
       resolveActiveAppsScriptUrl,
+      pullHybridSyncData,
     ]
   );
 
@@ -2216,21 +2344,32 @@ export default function App() {
     if (!authSession || !isOnline) return;
     void handleSyncSupportMessages(true);
 
-    const intervalMs = activeView === 'support' ? 2500 : 8000;
-    const timer = window.setInterval(() => {
-      void handleSyncSupportMessages(true);
-    }, intervalMs);
-
     const handleFocus = () => {
       void handleSyncSupportMessages(true);
     };
     window.addEventListener('focus', handleFocus);
 
+    if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+      const intervalMs = activeView === 'support' ? 3500 : 12000;
+      const timer = window.setInterval(() => {
+        void handleSyncSupportMessages(true);
+      }, intervalMs);
+      return () => {
+        window.clearInterval(timer);
+        window.removeEventListener('focus', handleFocus);
+      };
+    }
+
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [authSession, isOnline, activeView, handleSyncSupportMessages]);
+  }, [
+    authSession,
+    isOnline,
+    activeView,
+    syncConfig.appsScriptUrl,
+    handleSyncSupportMessages,
+  ]);
 
   const handleSendSupportMessage = useCallback(
     async (input: {
@@ -2255,7 +2394,6 @@ export default function App() {
       });
       if (!msg) return;
 
-      syncedSupportMsgIdsRef.current.add(msg.id);
       setSupportMessages((prev) => {
         const next = mergeSupportMessages(prev, [msg]);
         saveSupportMessages(next);
@@ -2266,8 +2404,9 @@ export default function App() {
         message: msg,
       });
 
-      if (isMasterAdmin && firebaseUid && isOnline) {
-        void pushSupportMessageToFirestore(msg).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        const sqlRes = await hybridSendSupportMessage(msg);
+        if (sqlRes.ok) triggerGlobalSyncSignal();
       }
 
       const resolvedUrl = await resolveActiveAppsScriptUrl();
@@ -2278,9 +2417,9 @@ export default function App() {
     [
       authSession,
       isMasterAdmin,
-      firebaseUid,
       isOnline,
       resolveActiveAppsScriptUrl,
+      triggerGlobalSyncSignal,
     ]
   );
 
@@ -2304,12 +2443,10 @@ export default function App() {
         readerRole,
       });
 
-      if (isMasterAdmin && firebaseUid && isOnline) {
-        void markSupportMessagesReadInFirestore(
-          schoolId,
-          readerRole,
-          check.changedIds
-        ).catch(() => {});
+      if (isOnline && sqlConfiguredRef.current) {
+        void hybridMarkSupportRead(schoolId).then((res) => {
+          if (res.ok) triggerGlobalSyncSignal();
+        });
       }
 
       if (isOnline && isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
@@ -2324,9 +2461,9 @@ export default function App() {
       authSession,
       isMasterAdmin,
       supportMessages,
-      firebaseUid,
       isOnline,
       syncConfig.appsScriptUrl,
+      triggerGlobalSyncSignal,
     ]
   );
 
@@ -2342,6 +2479,7 @@ export default function App() {
 
       intentionalLogoutRef.current = false;
       autoExpiredHandledRef.current = '';
+      setTrialPromptSnoozedForId(null);
       const nextScope = getScopeKey(session);
       const fallbackName =
         session.role === 'school_admin' ? session.schoolName : undefined;
@@ -2488,6 +2626,8 @@ export default function App() {
     }
 
     const wasMaster = authSession?.role === 'master_admin';
+    setSchoolSessionToken(null);
+    lastSqlSyncTimeRef.current = null;
     if (wasMaster) {
       void signOutFirebase().catch(() => {});
     }
@@ -2504,70 +2644,72 @@ export default function App() {
     }, 850);
   }, [authSession, exitAppFullscreen, hydrateWorkspaceForScope, recordSchoolActivity]);
 
+  const persistGlobalSettingsToSql = useCallback(
+    (overrides: {
+      showAuthorCredit?: boolean;
+      masterLogoDataUrl?: string | null;
+      openingSound?: GlobalOpeningSoundConfig;
+      appsScriptUrl?: string;
+      spreadsheetUrl?: string;
+      proBillingSettings?: ProBillingSettings;
+      developerWhatsappNumber?: string;
+    }) => {
+      if (!isMasterAdmin || !isOnline || !sqlConfiguredRef.current) return;
+      const effOpening = overrides.openingSound ?? openingSound;
+      void hybridSaveGlobalSettings({
+        showAuthorCredit: overrides.showAuthorCredit ?? showAuthorCredit,
+        masterLogoDataUrl:
+          overrides.masterLogoDataUrl !== undefined
+            ? overrides.masterLogoDataUrl
+            : masterLogoDataUrl,
+        openingSoundPreset: effOpening.preset,
+        openingSoundDataUrl: effOpening.dataUrl,
+        openingSoundName: effOpening.name,
+        appsScriptUrl: overrides.appsScriptUrl ?? syncConfig.appsScriptUrl,
+        spreadsheetUrl: overrides.spreadsheetUrl ?? syncConfig.spreadsheetUrl,
+        proBillingSettings: overrides.proBillingSettings ?? proBillingSettings,
+        developerWhatsappNumber:
+          overrides.developerWhatsappNumber ?? developerWhatsappNumber,
+      }).then((res) => {
+        if (res.ok) triggerGlobalSyncSignal();
+      });
+    },
+    [
+      isMasterAdmin,
+      isOnline,
+      openingSound,
+      showAuthorCredit,
+      masterLogoDataUrl,
+      syncConfig.appsScriptUrl,
+      syncConfig.spreadsheetUrl,
+      proBillingSettings,
+      developerWhatsappNumber,
+      triggerGlobalSyncSignal,
+    ]
+  );
+
   const handleToggleAuthorCredit = useCallback(
     (visible: boolean) => {
       if (!isMasterAdmin) return;
       setShowAuthorCredit(visible);
       saveGlobalAuthorCredit(visible);
       setAppearance((prev) => ({ ...prev, showAuthorCredit: visible }));
-      if (firebaseUid) {
-        void pushGlobalSettingsToFirestore(
-          {
-            showAuthorCredit: visible,
-            masterLogoDataUrl,
-            openingSoundPreset: openingSound.preset,
-            openingSoundDataUrl: openingSound.dataUrl,
-            openingSoundName: openingSound.name,
-            appsScriptUrl: syncConfig.appsScriptUrl,
-            spreadsheetUrl: syncConfig.spreadsheetUrl,
-            proBillingSettings,
-          },
-          'master_admin'
-        ).catch(() => {});
-      }
+      persistGlobalSettingsToSql({ showAuthorCredit: visible });
     },
-    [
-      isMasterAdmin,
-      firebaseUid,
-      masterLogoDataUrl,
-      openingSound.dataUrl,
-      openingSound.name,
-      openingSound.preset,
-      syncConfig.appsScriptUrl,
-      syncConfig.spreadsheetUrl,
-      proBillingSettings,
-    ]
+    [isMasterAdmin, persistGlobalSettingsToSql]
   );
 
   const handleUpdateSyncConfig = useCallback(
     (next: SyncConfig) => {
       setSyncConfig(next);
-      if (isMasterAdmin && firebaseUid) {
-        void pushGlobalSettingsToFirestore(
-          {
-            showAuthorCredit,
-            masterLogoDataUrl,
-            openingSoundPreset: openingSound.preset,
-            openingSoundDataUrl: openingSound.dataUrl,
-            openingSoundName: openingSound.name,
-            appsScriptUrl: next.appsScriptUrl,
-            spreadsheetUrl: next.spreadsheetUrl,
-            proBillingSettings,
-          },
-          'master_admin'
-        ).catch(() => {});
+      if (isMasterAdmin) {
+        persistGlobalSettingsToSql({
+          appsScriptUrl: next.appsScriptUrl,
+          spreadsheetUrl: next.spreadsheetUrl,
+        });
       }
     },
-    [
-      isMasterAdmin,
-      firebaseUid,
-      showAuthorCredit,
-      masterLogoDataUrl,
-      openingSound.dataUrl,
-      openingSound.name,
-      openingSound.preset,
-      proBillingSettings,
-    ]
+    [isMasterAdmin, persistGlobalSettingsToSql]
   );
 
   const handleUpdateOpeningSound = useCallback(
@@ -2575,31 +2717,9 @@ export default function App() {
       if (!isMasterAdmin) return;
       setOpeningSound(next);
       saveGlobalOpeningSound(next);
-      if (firebaseUid) {
-        void pushGlobalSettingsToFirestore(
-          {
-            showAuthorCredit,
-            masterLogoDataUrl,
-            openingSoundPreset: next.preset,
-            openingSoundDataUrl: next.dataUrl,
-            openingSoundName: next.name,
-            appsScriptUrl: syncConfig.appsScriptUrl,
-            spreadsheetUrl: syncConfig.spreadsheetUrl,
-            proBillingSettings,
-          },
-          'master_admin'
-        ).catch(() => {});
-      }
+      persistGlobalSettingsToSql({ openingSound: next });
     },
-    [
-      isMasterAdmin,
-      firebaseUid,
-      showAuthorCredit,
-      masterLogoDataUrl,
-      syncConfig.appsScriptUrl,
-      syncConfig.spreadsheetUrl,
-      proBillingSettings,
-    ]
+    [isMasterAdmin, persistGlobalSettingsToSql]
   );
 
   const handleUpdateProBillingSettings = useCallback(
@@ -2608,21 +2728,7 @@ export default function App() {
       const normalized = normalizeProBillingSettings(next);
       setProBillingSettings(normalized);
       saveGlobalProBillingSettings(normalized);
-      if (firebaseUid) {
-        await pushGlobalSettingsToFirestore(
-          {
-            showAuthorCredit,
-            masterLogoDataUrl,
-            openingSoundPreset: openingSound.preset,
-            openingSoundDataUrl: openingSound.dataUrl,
-            openingSoundName: openingSound.name,
-            appsScriptUrl: syncConfig.appsScriptUrl,
-            spreadsheetUrl: syncConfig.spreadsheetUrl,
-            proBillingSettings: normalized,
-          },
-          'master_admin'
-        );
-      }
+      persistGlobalSettingsToSql({ proBillingSettings: normalized });
       if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
         const payload = buildAppsScriptPayload({
           schoolIdentity,
@@ -2640,20 +2746,72 @@ export default function App() {
           schoolAccounts,
           schoolActivities,
           proBillingSettings: normalized,
+          developerWhatsappNumber,
         });
         await pushToAppsScript(syncConfig.appsScriptUrl, payload).catch(() => {});
       }
     },
     [
       isMasterAdmin,
-      firebaseUid,
+      persistGlobalSettingsToSql,
       showAuthorCredit,
       masterLogoDataUrl,
       openingSound.dataUrl,
       openingSound.name,
       openingSound.preset,
       syncConfig.appsScriptUrl,
-      syncConfig.spreadsheetUrl,
+      developerWhatsappNumber,
+      schoolIdentity,
+      activeProfile,
+      masterEnabled,
+      audioSettings,
+      profileSchedules,
+      customPresets,
+      broadcastLog,
+      schoolAccounts,
+      schoolActivities,
+    ]
+  );
+
+  const handleUpdateDeveloperWhatsapp = useCallback(
+    async (phone: string) => {
+      if (!isMasterAdmin) return;
+      const trimmed = phone.trim().slice(0, 32);
+      setDeveloperWhatsappNumber(trimmed);
+      saveGlobalDeveloperWhatsapp(trimmed);
+      persistGlobalSettingsToSql({ developerWhatsappNumber: trimmed });
+      if (isValidAppsScriptUrl(syncConfig.appsScriptUrl)) {
+        const payload = buildAppsScriptPayload({
+          schoolIdentity,
+          activeProfile,
+          masterEnabled,
+          audioSettings,
+          profileSchedules,
+          customPresets,
+          broadcastLog,
+          showAuthorCredit,
+          masterLogoDataUrl,
+          openingSoundPreset: openingSound.preset,
+          openingSoundDataUrl: openingSound.dataUrl,
+          openingSoundName: openingSound.name,
+          schoolAccounts,
+          schoolActivities,
+          proBillingSettings,
+          developerWhatsappNumber: trimmed,
+        });
+        await pushToAppsScript(syncConfig.appsScriptUrl, payload).catch(() => {});
+      }
+    },
+    [
+      isMasterAdmin,
+      persistGlobalSettingsToSql,
+      showAuthorCredit,
+      masterLogoDataUrl,
+      openingSound.dataUrl,
+      openingSound.name,
+      openingSound.preset,
+      syncConfig.appsScriptUrl,
+      proBillingSettings,
       schoolIdentity,
       activeProfile,
       masterEnabled,
@@ -2673,21 +2831,7 @@ export default function App() {
         const nextLogo = next.logoDataUrl ?? null;
         setMasterLogoDataUrl(nextLogo);
         saveGlobalMasterLogo(nextLogo);
-        if (firebaseUid) {
-          void pushGlobalSettingsToFirestore(
-            {
-              showAuthorCredit,
-              masterLogoDataUrl: nextLogo,
-              openingSoundPreset: openingSound.preset,
-              openingSoundDataUrl: openingSound.dataUrl,
-              openingSoundName: openingSound.name,
-              appsScriptUrl: syncConfig.appsScriptUrl,
-              spreadsheetUrl: syncConfig.spreadsheetUrl,
-              proBillingSettings,
-            },
-            'master_admin'
-          ).catch(() => {});
-        }
+        persistGlobalSettingsToSql({ masterLogoDataUrl: nextLogo });
       } else {
         recordSchoolActivity(
           'identity_update',
@@ -2695,21 +2839,10 @@ export default function App() {
         );
       }
     },
-    [
-      isMasterAdmin,
-      firebaseUid,
-      showAuthorCredit,
-      openingSound.dataUrl,
-      openingSound.name,
-      openingSound.preset,
-      syncConfig.appsScriptUrl,
-      syncConfig.spreadsheetUrl,
-      proBillingSettings,
-      recordSchoolActivity,
-    ]
+    [isMasterAdmin, persistGlobalSettingsToSql, recordSchoolActivity]
   );
 
-  // Automatic full downgrade & default logo reset when Mode Pro 1-month period expires
+  // Automatic full downgrade & default logo reset when Mode Pro 1-month or 7-day trial period expires
   useEffect(() => {
     if (isMasterAdmin || !authSession || !currentSchoolAccount) return;
     if (resolveAccountProStatus(currentSchoolAccount, nowMs) !== 'expired') {
@@ -2723,19 +2856,37 @@ export default function App() {
       authSession.schoolName ||
       schoolIdentity.name;
 
-    if (currentSchoolAccount.proStatus !== 'expired') {
+    if (
+      currentSchoolAccount.proStatus !== 'expired' ||
+      currentSchoolAccount.proIsTrial ||
+      currentSchoolAccount.proTrialStatus === 'claimed'
+    ) {
       setSchoolAccounts((prev) =>
-        prev.map((acc) =>
-          acc.id === targetId
-            ? {
-                ...acc,
-                proStatus: 'expired',
-                updatedAt: nowIso,
-              }
-            : acc
-        )
+        prev.map((acc) => {
+          if (acc.id !== targetId) return acc;
+          return {
+            ...acc,
+            proStatus: 'expired',
+            proIsTrial: false,
+            proTrialStatus:
+              acc.proTrialStatus === 'claimed'
+                ? 'consumed'
+                : acc.proTrialStatus,
+            updatedAt: nowIso,
+          };
+        })
       );
-      if (isOnline) {
+      if (isOnline && currentSchoolAccount.proStatus !== 'expired') {
+        if (sqlConfiguredRef.current) {
+          void hybridUpdateSchoolPro({
+            schoolId: targetId,
+            proStatus: 'expired',
+            proActivatedAt: currentSchoolAccount.proActivatedAt ?? null,
+            proExpiresAt: currentSchoolAccount.proExpiresAt ?? null,
+          }).then((res) => {
+            if (res.ok) triggerGlobalSyncSignal();
+          });
+        }
         void resolveActiveAppsScriptUrl().then((url) => {
           if (isValidAppsScriptUrl(url)) {
             void updateSchoolProStatusInAppsScript(url, targetId, {
@@ -2884,19 +3035,8 @@ export default function App() {
             : 'broadcast';
         recordSchoolActivity(actType, `${title} (${status})`);
       }
-
-      if (isMasterAdmin && firebaseUid && syncConfig.autoSyncEnabled) {
-        void pushBroadcastLogToFirestore(firebaseUid, entry).catch(() => {});
-      }
     },
-    [
-      authSession,
-      schoolIdentity.name,
-      isMasterAdmin,
-      firebaseUid,
-      syncConfig.autoSyncEnabled,
-      recordSchoolActivity,
-    ]
+    [authSession, schoolIdentity.name, recordSchoolActivity]
   );
 
   const handleStopAudio = useCallback(() => {
@@ -3228,6 +3368,23 @@ export default function App() {
     }
   };
 
+  const handleApplyImportedSchedules = useCallback(
+    (imported: Partial<ProfileSchedulesMap>, sourceLabel: string) => {
+      setProfileSchedules((prev) => ({
+        reguler: imported.reguler ?? prev.reguler,
+        ujian: imported.ujian ?? prev.ujian,
+        ramadhan: imported.ramadhan ?? prev.ramadhan,
+      }));
+      if (!isMasterAdmin) {
+        recordSchoolActivity(
+          'schedule_edit',
+          `Memuat jadwal dari Google Sheets (${sourceLabel})`
+        );
+      }
+    },
+    [isMasterAdmin, recordSchoolActivity]
+  );
+
   const handleSaveCustomPreset = (
     preset: Omit<CustomAnnouncementPreset, 'id' | 'createdAt'>
   ) => {
@@ -3237,10 +3394,6 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setCustomPresets((prev) => [newPreset, ...prev]);
-
-    if (isMasterAdmin && firebaseUid && syncConfig.autoSyncEnabled) {
-      void pushCustomPresetToFirestore(firebaseUid, newPreset).catch(() => {});
-    }
   };
 
   const handleDeleteCustomPreset = (id: string) => {
@@ -3308,8 +3461,10 @@ export default function App() {
           appearance={effectiveAppearance}
           showAuthorCredit={showAuthorCredit}
           masterLogoDataUrl={masterLogoDataUrl}
+          developerWhatsappNumber={developerWhatsappNumber}
           externalRedirectError={redirectLoginError}
           onRegisterSchool={handleRegisterSchool}
+          onResetSchoolPassword={handleResetSchoolPassword}
           onSyncAccountsLookup={handleSyncAccountsLookup}
           onLoginSuccess={handleLoginSuccess}
         />
@@ -3840,15 +3995,22 @@ export default function App() {
                 isOnline={isOnline}
                 quotaReport={quotaReport}
                 probingQuota={probingQuota}
+                cloudSqlStatus={cloudSqlStatus}
+                lastSqlSyncAt={lastSqlSyncAt}
+                cloudSqlError={cloudSqlError}
                 onUpdateIdentity={handleUpdateIdentity}
                 openingSound={openingSound}
                 onUpdateOpeningSound={handleUpdateOpeningSound}
+                developerWhatsappNumber={developerWhatsappNumber}
+                onUpdateDeveloperWhatsapp={handleUpdateDeveloperWhatsapp}
                 onImportBackup={handleImportBackup}
+                onApplyImportedSchedules={handleApplyImportedSchedules}
                 onResetDefaults={handleResetDefaults}
                 onUpdateSyncConfig={handleUpdateSyncConfig}
                 onSignInGoogle={() => void handleSignInGoogle()}
                 onSignOutGoogle={() => void handleSignOutGoogle()}
                 onPullFromAppsScript={() => void handlePullFromAppsScript()}
+                onRefreshCloudSql={() => void pullHybridSyncData(false)}
                 onRetryFirestoreQuota={() => void handleRetryFirestoreQuota()}
                 onProbeFirestoreQuota={() => void handleProbeFirestoreQuota()}
                 onLockedFeature={(featureName) =>
@@ -3870,6 +4032,7 @@ export default function App() {
                 onSubmitPaymentProof={handleSubmitProPaymentProof}
                 onActivatePro={handleActivateProMode}
                 onDeactivatePro={handleDeactivateProMode}
+                onClaimProTrial={handleClaimProTrial}
               />
             )}
 
@@ -3933,6 +4096,22 @@ export default function App() {
           setLockedFeatureModal(null);
           handleSelectView('pro');
         }}
+      />
+
+      <ProTrialOfferModal
+        open={Boolean(
+          authSession?.role === 'school_admin' &&
+            isAccountEligibleForProTrial(currentSchoolAccount, nowMs) &&
+            trialPromptSnoozedForId !== currentSchoolAccount?.id
+        )}
+        schoolName={
+          currentSchoolAccount?.schoolName || authSession?.schoolName || ''
+        }
+        claiming={claimingProTrial}
+        onClaimTrial={handleClaimProTrial}
+        onDismiss={() =>
+          setTrialPromptSnoozedForId(currentSchoolAccount?.id ?? null)
+        }
       />
     </div>
   );

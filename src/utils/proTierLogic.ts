@@ -272,6 +272,76 @@ export const PRO_FEATURE_CATALOG: Array<{
   },
 ];
 
+export const PRO_TRIAL_DAYS = 7;
+
+/**
+ * Adds exactly 7 days (1 week) to a trial claim ISO timestamp.
+ */
+export function computeProTrialExpiryIso(claimedAtIso: string): string {
+  const startMs = Date.parse(claimedAtIso);
+  if (Number.isNaN(startMs)) {
+    throw new Error('Invalid trial claim timestamp');
+  }
+  return new Date(startMs + PRO_TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+export function isAccountEligibleForProTrial(
+  account:
+    | Pick<
+        SchoolAccount,
+        | 'status'
+        | 'proStatus'
+        | 'proTrialStatus'
+        | 'proActivatedAt'
+        | 'proExpiresAt'
+      >
+    | null
+    | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!account) return false;
+  if (account.status !== 'approved') return false;
+  if (account.proTrialStatus !== 'eligible') return false;
+  if (account.proActivatedAt || account.proExpiresAt) return false;
+  return resolveAccountProStatus(account, nowMs) === 'none';
+}
+
+export function markAccountApprovedWithTrial(
+  account: SchoolAccount,
+  approvedAtIso: string
+): SchoolAccount {
+  const canGrantTrial =
+    !account.proTrialStatus &&
+    (!account.proStatus || account.proStatus === 'none') &&
+    !account.proActivatedAt &&
+    !account.proExpiresAt;
+
+  return {
+    ...account,
+    status: 'approved',
+    updatedAt: approvedAtIso,
+    approvedAt: approvedAtIso,
+    proTrialStatus: canGrantTrial ? 'eligible' : account.proTrialStatus,
+  };
+}
+
+export function applyProTrialClaim(
+  account: SchoolAccount,
+  claimedAtIso: string
+): SchoolAccount {
+  const expiresAtIso = computeProTrialExpiryIso(claimedAtIso);
+  return {
+    ...account,
+    proStatus: 'active',
+    proActivatedAt: claimedAtIso,
+    proExpiresAt: expiresAtIso,
+    proTrialStatus: 'claimed',
+    proTrialClaimedAt: claimedAtIso,
+    proIsTrial: true,
+    updatedAt: claimedAtIso,
+  };
+}
+
 /**
  * Adds exactly 1 calendar month to an ISO timestamp, clamping overflow days
  * (e.g. Jan 31 -> Feb 28 / Feb 29 on leap years).

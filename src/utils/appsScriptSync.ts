@@ -5,6 +5,7 @@ import type {
   ProBillingSettings,
   ProPaymentMethodId,
   ProSubscriptionStatus,
+  ProTrialStatus,
   ProfileSchedulesMap,
   ScheduleProfileId,
   SchoolAccount,
@@ -43,6 +44,7 @@ export interface AppsScriptSyncPayload {
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
   proBillingSettings?: ProBillingSettings;
+  developerWhatsappNumber?: string;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
   supportMessages?: SupportChatMessage[];
@@ -119,6 +121,7 @@ export function buildAppsScriptPayload(input: {
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
   proBillingSettings?: ProBillingSettings;
+  developerWhatsappNumber?: string;
   schoolAccounts?: SchoolAccount[];
   schoolActivities?: SchoolActivityEntry[];
   supportMessages?: SupportChatMessage[];
@@ -175,6 +178,9 @@ export function buildAppsScriptPayload(input: {
             input.proBillingSettings
           ),
         }
+      : {}),
+    ...(typeof input.developerWhatsappNumber === 'string'
+      ? { developerWhatsappNumber: input.developerWhatsappNumber.trim() }
       : {}),
     ...(Array.isArray(input.schoolAccounts)
       ? { schoolAccounts: input.schoolAccounts }
@@ -361,7 +367,8 @@ export async function registerSchoolToAppsScript(
 export async function updateSchoolStatusInAppsScript(
   url: string,
   schoolId: string,
-  status: SchoolApprovalStatus
+  status: SchoolApprovalStatus,
+  proTrialStatus?: ProTrialStatus
 ): Promise<{ ok: boolean; error?: string }> {
   const trimmed = url.trim();
   if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -377,6 +384,7 @@ export async function updateSchoolStatusInAppsScript(
           action: 'update_school_status',
           schoolId,
           status,
+          ...(proTrialStatus ? { proTrialStatus } : {}),
           updatedAt: new Date().toISOString(),
         }),
       },
@@ -386,6 +394,89 @@ export async function updateSchoolStatusInAppsScript(
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Gagal memperbarui status.' };
+  }
+}
+
+export async function claimProTrialToAppsScript(
+  url: string,
+  schoolId: string,
+  payload: {
+    proActivatedAt: string;
+    proExpiresAt: string;
+    proTrialClaimedAt: string;
+    updatedAt: string;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'claim_pro_trial',
+          schoolId,
+          ...payload,
+        }),
+      },
+      9000
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    return { ok: body.ok !== false, error: body.error };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan aktivasi demo Pro.',
+    };
+  }
+}
+
+export async function resetSchoolPasswordInAppsScript(
+  url: string,
+  payload: {
+    username: string;
+    npsn: string;
+    email: string;
+    passwordHash: string;
+    updatedAt: string;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = url.trim();
+  if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'reset_school_password',
+          ...payload,
+        }),
+      },
+      9000
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({ ok: true }))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    return { ok: body.ok !== false, error: body.error };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal memperbarui password sekolah.',
+    };
   }
 }
 
@@ -493,6 +584,7 @@ export async function fetchSchoolsFromAppsScript(
   openingSoundDataUrl?: string | null;
   openingSoundName?: string | null;
   proBillingSettings?: ProBillingSettings;
+  developerWhatsappNumber?: string;
 }> {
   const trimmed = url.trim();
   if (!isValidAppsScriptUrl(trimmed) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -515,6 +607,7 @@ export async function fetchSchoolsFromAppsScript(
       openingSoundDataUrl?: string | null;
       openingSoundName?: string | null;
       proBillingSettings?: Partial<ProBillingSettings>;
+      developerWhatsappNumber?: string;
     };
     if (!json || json.ok === false) return { ok: false, accounts: [] };
     return {
@@ -547,6 +640,10 @@ export async function fetchSchoolsFromAppsScript(
       proBillingSettings:
         json.proBillingSettings && typeof json.proBillingSettings === 'object'
           ? normalizeProBillingSettings(json.proBillingSettings)
+          : undefined,
+      developerWhatsappNumber:
+        typeof json.developerWhatsappNumber === 'string'
+          ? json.developerWhatsappNumber
           : undefined,
     };
   } catch {
@@ -867,11 +964,14 @@ function upsertProofChunksForSchool(ss, schoolId, dataUrl, nowStr) {
 function readAccountsFromSheet(ss) {
   var sh = ss.getSheetByName('Sekolah_Terdaftar');
   if (!sh || sh.getLastRow() < 2) return [];
-  var colCount = Math.min(18, Math.max(10, sh.getLastColumn()));
+  var colCount = Math.min(21, Math.max(10, sh.getLastColumn()));
   var rows = sh.getRange(2, 1, sh.getLastRow() - 1, colCount).getValues();
   var proofMap = readProofChunksMap(ss);
   return rows.filter(function(r) { return r[0]; }).map(function(r) {
     var sid = String(r[0]).trim();
+    var trialStatus = r[18] ? String(r[18]).trim() : '';
+    var trialClaimedAt = r[19] ? String(r[19]).trim() : '';
+    var isTrialRaw = r[20];
     return {
       id: sid,
       username: String(r[1]).trim().toLowerCase(),
@@ -892,7 +992,10 @@ function readAccountsFromSheet(ss) {
       proPaymentNote: r[15] ? String(r[15]).trim() : undefined,
       proPaymentProofName: r[16] ? String(r[16]).trim() : undefined,
       proPaymentProofMime: r[17] ? String(r[17]).trim() : undefined,
-      proPaymentProofDataUrl: proofMap[sid] || undefined
+      proPaymentProofDataUrl: proofMap[sid] || undefined,
+      proTrialStatus: (trialStatus === 'eligible' || trialStatus === 'claimed' || trialStatus === 'consumed') ? trialStatus : undefined,
+      proTrialClaimedAt: trialClaimedAt || undefined,
+      proIsTrial: isTrialRaw === true || String(isTrialRaw).toUpperCase() === 'TRUE'
     };
   });
 }
@@ -900,7 +1003,8 @@ function readAccountsFromSheet(ss) {
 function writeAccountsToSheet(ss, accounts) {
   var headers = [
     'ID', 'Username', 'Nama Sekolah', 'NPSN', 'Email', 'Nomor HP', 'Status', 'Password_Hash', 'Dibuat', 'Diperbarui',
-    'Pro_Status', 'Pro_Aktif_Mulai', 'Pro_Berakhir', 'Pro_Diajukan', 'Metode_Bayar', 'Catatan_Bayar', 'Nama_Bukti', 'Tipe_Bukti'
+    'Pro_Status', 'Pro_Aktif_Mulai', 'Pro_Berakhir', 'Pro_Diajukan', 'Metode_Bayar', 'Catatan_Bayar', 'Nama_Bukti', 'Tipe_Bukti',
+    'Pro_Trial_Status', 'Pro_Trial_Diklaim', 'Pro_Is_Trial'
   ];
   var sh = getOrCreateSheet(ss, 'Sekolah_Terdaftar', headers);
   sh.clearContents();
@@ -910,7 +1014,8 @@ function writeAccountsToSheet(ss, accounts) {
       return [
         a.id, a.username, a.schoolName, a.npsn, a.email, a.phone, a.status, a.passwordHash, a.createdAt, a.updatedAt,
         a.proStatus || 'none', a.proActivatedAt || '', a.proExpiresAt || '', a.proRequestedAt || '',
-        a.proPaymentMethod || '', a.proPaymentNote || '', a.proPaymentProofName || '', a.proPaymentProofMime || ''
+        a.proPaymentMethod || '', a.proPaymentNote || '', a.proPaymentProofName || '', a.proPaymentProofMime || '',
+        a.proTrialStatus || '', a.proTrialClaimedAt || '', Boolean(a.proIsTrial)
       ];
     });
     sh.getRange(2, 1, rows.length, headers.length).setValues(rows);
@@ -1040,6 +1145,7 @@ function doGet(e) {
       var openingSoundDataUrl = null;
       var openingSoundName = null;
       var proBillingSettings = null;
+      var developerWhatsappNumber = '';
       if (shDb && shDb.getLastRow() >= 2) {
         var rawState = shDb.getRange(2, 2).getValue();
         if (rawState) {
@@ -1062,6 +1168,9 @@ function doGet(e) {
           if (parsedState.proBillingSettings && typeof parsedState.proBillingSettings === 'object') {
             proBillingSettings = parsedState.proBillingSettings;
           }
+          if (typeof parsedState.developerWhatsappNumber === 'string') {
+            developerWhatsappNumber = parsedState.developerWhatsappNumber;
+          }
         }
       }
       return jsonResponse({
@@ -1072,7 +1181,8 @@ function doGet(e) {
         openingSoundPreset: openingSoundPreset,
         openingSoundDataUrl: openingSoundDataUrl,
         openingSoundName: openingSoundName,
-        proBillingSettings: proBillingSettings
+        proBillingSettings: proBillingSettings,
+        developerWhatsappNumber: developerWhatsappNumber
       });
     }
 
@@ -1124,11 +1234,27 @@ function doPost(e) {
 
     if (payload.action === 'register_school' && payload.account) {
       var list = readAccountsFromSheet(ss);
-      var exists = list.some(function(a) { return a.id === payload.account.id || a.username === payload.account.username; });
-      if (!exists) {
-        list.unshift(payload.account);
-        writeAccountsToSheet(ss, list);
+      var normalizeSchoolName = function(str) {
+        return String(str || '').toLowerCase().replace(/[^a-z0-9\\s]/g, ' ').replace(/\\s+/g, ' ').trim();
+      };
+      var reqNameNorm = normalizeSchoolName(payload.account.schoolName);
+      var reqNpsn = String(payload.account.npsn || '').trim();
+      var reqEmail = String(payload.account.email || '').trim().toLowerCase();
+      var dup = list.filter(function(a) {
+        return a.id === payload.account.id ||
+          a.username === payload.account.username ||
+          (reqNameNorm && normalizeSchoolName(a.schoolName) === reqNameNorm) ||
+          (reqNpsn && String(a.npsn || '').trim() === reqNpsn) ||
+          (reqEmail && String(a.email || '').trim().toLowerCase() === reqEmail);
+      })[0];
+      if (dup) {
+        return jsonResponse({
+          ok: false,
+          error: 'Sekolah dengan Nama Sekolah, NPSN, atau Email tersebut sudah terdaftar.'
+        });
       }
+      list.unshift(payload.account);
+      writeAccountsToSheet(ss, list);
       return jsonResponse({ ok: true, registered: true });
     }
 
@@ -1136,12 +1262,64 @@ function doPost(e) {
       var accList = readAccountsFromSheet(ss).map(function(a) {
         if (a.id === payload.schoolId) {
           a.status = payload.status;
+          if (payload.proTrialStatus) {
+            a.proTrialStatus = payload.proTrialStatus;
+          }
           a.updatedAt = payload.updatedAt || nowStr;
         }
         return a;
       });
       writeAccountsToSheet(ss, accList);
       return jsonResponse({ ok: true, updated: true });
+    }
+
+    if (payload.action === 'claim_pro_trial' && payload.schoolId) {
+      var trialUpdated = false;
+      var trialList = readAccountsFromSheet(ss).map(function(a) {
+        if (a.id === payload.schoolId) {
+          if (a.proTrialStatus === 'claimed' || a.proTrialStatus === 'consumed' || a.proStatus === 'active') {
+            return a;
+          }
+          a.proStatus = 'active';
+          a.proActivatedAt = payload.proActivatedAt || nowStr;
+          a.proExpiresAt = payload.proExpiresAt || nowStr;
+          a.proTrialStatus = 'claimed';
+          a.proTrialClaimedAt = payload.proTrialClaimedAt || nowStr;
+          a.proIsTrial = true;
+          a.updatedAt = payload.updatedAt || nowStr;
+          trialUpdated = true;
+        }
+        return a;
+      });
+      if (trialUpdated) {
+        writeAccountsToSheet(ss, trialList);
+      }
+      return jsonResponse({ ok: trialUpdated, claimed: trialUpdated });
+    }
+
+    if (payload.action === 'reset_school_password' && payload.username && payload.npsn && payload.email && payload.passwordHash) {
+      var matched = false;
+      var reqUser = String(payload.username).trim().toLowerCase();
+      var reqResetNpsn = String(payload.npsn).trim();
+      var reqResetEmail = String(payload.email).trim().toLowerCase();
+      var resetList = readAccountsFromSheet(ss).map(function(a) {
+        if (
+          String(a.username || '').trim().toLowerCase() === reqUser &&
+          String(a.npsn || '').trim() === reqResetNpsn &&
+          String(a.email || '').trim().toLowerCase() === reqResetEmail &&
+          a.status !== 'rejected'
+        ) {
+          a.passwordHash = payload.passwordHash;
+          a.updatedAt = payload.updatedAt || nowStr;
+          matched = true;
+        }
+        return a;
+      });
+      if (!matched) {
+        return jsonResponse({ ok: false, error: 'Username, NPSN, dan Email tidak cocok.' });
+      }
+      writeAccountsToSheet(ss, resetList);
+      return jsonResponse({ ok: true, reset: true });
     }
 
     if (payload.action === 'submit_pro_payment' && payload.schoolId) {
@@ -1168,6 +1346,12 @@ function doPost(e) {
           a.proStatus = payload.proStatus || 'none';
           a.proActivatedAt = payload.proActivatedAt || '';
           a.proExpiresAt = payload.proExpiresAt || '';
+          if (payload.proStatus === 'active') {
+            a.proIsTrial = false;
+            if (a.proTrialStatus === 'eligible' || a.proTrialStatus === 'claimed') {
+              a.proTrialStatus = 'consumed';
+            }
+          }
           a.updatedAt = payload.updatedAt || nowStr;
         }
         return a;

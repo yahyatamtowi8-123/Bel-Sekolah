@@ -39,6 +39,7 @@ import {
   formatProPriceLabel,
   getEnabledPaymentMethods,
   getRemainingProDays,
+  isAccountEligibleForProTrial,
   normalizeProBillingSettings,
   resolveAccountProStatus,
   validatePaymentProofFile,
@@ -65,6 +66,7 @@ interface ProModePanelProps {
   }) => Promise<void> | void;
   onActivatePro: (schoolId: string) => Promise<void> | void;
   onDeactivatePro: (schoolId: string) => Promise<void> | void;
+  onClaimProTrial?: () => Promise<void> | void;
 }
 
 type MasterProFilter = 'all' | 'pending' | 'active' | 'expired_or_none';
@@ -146,6 +148,7 @@ export function ProModePanel({
   onSubmitPaymentProof,
   onActivatePro,
   onDeactivatePro,
+  onClaimProTrial,
 }: ProModePanelProps) {
   const normalizedBilling = useMemo(
     () => normalizeProBillingSettings(proBillingSettings),
@@ -197,6 +200,10 @@ export function ProModePanel({
 
   const schoolProStatus = resolveAccountProStatus(currentSchoolAccount, nowMs);
   const schoolIsProActive = schoolProStatus === 'active';
+  const schoolTrialEligible = isAccountEligibleForProTrial(
+    currentSchoolAccount,
+    nowMs
+  );
   const remainingDays = getRemainingProDays(
     currentSchoolAccount?.proExpiresAt,
     nowMs
@@ -1298,7 +1305,9 @@ export function ProModePanel({
               </div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white mt-0.5">
                 {schoolIsProActive
-                  ? 'Mode Pro Aktif'
+                  ? currentSchoolAccount?.proIsTrial
+                    ? 'Mode Pro Aktif (Demo Gratis 7 Hari)'
+                    : 'Mode Pro Aktif'
                   : schoolProStatus === 'pending'
                   ? 'Menunggu Verifikasi Master Admin'
                   : schoolProStatus === 'expired'
@@ -1312,7 +1321,10 @@ export function ProModePanel({
                     <strong className="text-slate-900 dark:text-white">
                       {formatDateTimeId(currentSchoolAccount?.proExpiresAt)}
                     </strong>{' '}
-                    ({remainingDays} hari tersisa). Setelah masa aktif 1 bulan selesai, akun otomatis kembali ke Mode Reguler.
+                    ({remainingDays} hari tersisa).{' '}
+                    {currentSchoolAccount?.proIsTrial
+                      ? 'Setelah masa demo 7 hari selesai, akun otomatis kembali ke Mode Reguler.'
+                      : 'Setelah masa aktif 1 bulan selesai, akun otomatis kembali ke Mode Reguler.'}
                   </>
                 ) : schoolProStatus === 'pending' ? (
                   <>
@@ -1349,6 +1361,35 @@ export function ProModePanel({
           </button>
         </div>
       </section>
+
+      {schoolTrialEligible && onClaimProTrial && (
+        <section
+          data-testid="pro-trial-eligible-card"
+          className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+              <Crown className="h-4 w-4" aria-hidden="true" />
+              Bonus Akun Baru Terverifikasi
+            </div>
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              Gratis Demo Mode Pro Selama 7 Hari (1 Minggu)
+            </h3>
+            <p className="text-xs text-slate-700 dark:text-slate-300">
+              Coba seluruh 13 fitur Pro secara gratis selama 7 hari tanpa pembayaran. Setelah 7 hari berakhir, akun otomatis kembali ke Mode Reguler.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="pro-panel-claim-trial-btn"
+            onClick={() => void onClaimProTrial()}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2.5 text-xs sm:text-sm font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Crown className="h-4 w-4" aria-hidden="true" />
+            Aktifkan Demo Pro 7 Hari
+          </button>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left: Payment Methods & Proof Upload */}

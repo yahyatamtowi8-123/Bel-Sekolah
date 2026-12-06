@@ -85,7 +85,7 @@ export function getHistorySubMenus(isMasterAdmin: boolean): SubMenuItem<HistoryS
 export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSubView>[] {
   if (isMasterAdmin) {
     return [
-      { id: 'cloud_sync', label: 'Firebase & Spreadsheet' },
+      { id: 'cloud_sync', label: 'Cloud SQL, Sinyal & Sheets' },
       { id: 'identitas', label: 'Identitas & Logo Utama' },
       { id: 'json_backup', label: 'Cadangan JSON' },
       { id: 'reset', label: 'Reset' },
@@ -93,6 +93,7 @@ export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSub
   }
   return [
     { id: 'identitas', label: 'Identitas Sekolah' },
+    { id: 'google_sheets', label: 'Google Sheets' },
     { id: 'json_backup', label: 'Cadangan JSON' },
     { id: 'reset', label: 'Reset' },
   ];
