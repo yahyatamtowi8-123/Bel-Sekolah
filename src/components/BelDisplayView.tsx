@@ -321,6 +321,8 @@ export function BelDisplayView({
 
           <button
             type="button"
+            data-testid="global-fullscreen-btn"
+            aria-pressed={isFullscreen}
             onClick={onToggleFullscreen}
             aria-label={isFullscreen ? 'Keluar Layar Penuh' : 'Masuk Layar Penuh'}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-200 hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"

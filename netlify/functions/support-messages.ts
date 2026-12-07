@@ -197,6 +197,51 @@ export const handler: Handler = async (event) => {
       });
     }
 
+    if (event.httpMethod === 'DELETE') {
+      const body = parseJsonBody<Record<string, unknown>>(event) ?? {};
+      const querySchoolId = event.queryStringParameters?.schoolId;
+      const schoolId = authCtx.isMasterAdmin
+        ? sanitizeDbId(body.schoolId || querySchoolId)
+        : authCtx.schoolSession!.schoolId;
+      if (!schoolId) {
+        return jsonResponse(event, 400, {
+          ok: false,
+          error: 'schoolId diperlukan untuk menghapus pesan.',
+        });
+      }
+
+      const clearAll =
+        Boolean(body.clearAll) ||
+        event.queryStringParameters?.clearAll === '1';
+      const rawIds = Array.isArray(body.messageIds)
+        ? body.messageIds
+        : event.queryStringParameters?.id
+        ? [event.queryStringParameters.id]
+        : [];
+      const messageIds = rawIds
+        .map((id) => sanitizeDbId(id))
+        .filter((id) => Boolean(id));
+
+      if (clearAll) {
+        await querySql(`DELETE FROM support_messages WHERE school_id = $1`, [
+          schoolId,
+        ]);
+      } else if (messageIds.length > 0) {
+        await querySql(
+          `DELETE FROM support_messages WHERE school_id = $1 AND id = ANY($2::text[])`,
+          [schoolId, messageIds]
+        );
+      }
+
+      const serverTime = await fetchServerNowIso();
+      return jsonResponse(event, 200, {
+        ok: true,
+        deletedIds: messageIds,
+        clearAll,
+        serverTime,
+      });
+    }
+
     return jsonResponse(event, 405, { ok: false, error: 'Method not allowed' });
   } catch (err) {
     return handleDbUnavailableOrError(event, err, configured);

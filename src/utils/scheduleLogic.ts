@@ -770,7 +770,7 @@ export function selectBestVoiceFromList<T extends VoiceDescriptor>(
       : isEnglishVoiceLang(v.lang)
   );
   if (!candidates.length) {
-    return voices[0] ?? null;
+    return null;
   }
 
   const localeSorted =

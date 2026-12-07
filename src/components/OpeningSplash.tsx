@@ -50,6 +50,11 @@ export function OpeningSplash({
   const finishSplash = (audioActivated: boolean) => {
     if (finishedRef.current) return;
     finishedRef.current = true;
+    try {
+      window.sessionStorage.setItem('bel_sekolah_splash_shown_v1', '1');
+    } catch {
+      // ignore
+    }
     setClosing(true);
     window.setTimeout(() => {
       onFinish(audioActivated);
@@ -57,12 +62,25 @@ export function OpeningSplash({
   };
 
   useEffect(() => {
+    try {
+      window.sessionStorage.setItem('bel_sekolah_splash_shown_v1', '1');
+    } catch {
+      // ignore
+    }
     const tryPlayOpeningBell = async () => {
       if (chimePlayedRef.current) return;
       try {
         const ok = await audioEngine.unlock();
         if (ok && !chimePlayedRef.current) {
           chimePlayedRef.current = true;
+          try {
+            window.sessionStorage.setItem(
+              'bel_sekolah_opening_chime_played_v1',
+              '1'
+            );
+          } catch {
+            // ignore
+          }
           if (!audioSettings.bellSoundMuted) {
             setChimeStarted(true);
             void audioEngine.playChimePreview(
@@ -125,6 +143,14 @@ export function OpeningSplash({
     const ok = await audioEngine.unlock();
     if (ok && !chimePlayedRef.current) {
       chimePlayedRef.current = true;
+      try {
+        window.sessionStorage.setItem(
+          'bel_sekolah_opening_chime_played_v1',
+          '1'
+        );
+      } catch {
+        // ignore
+      }
       if (!audioSettings.bellSoundMuted) {
         setChimeStarted(true);
         void audioEngine.playChimePreview(

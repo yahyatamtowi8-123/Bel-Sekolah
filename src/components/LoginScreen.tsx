@@ -40,6 +40,7 @@ import {
   hybridLoginSchoolAccount,
 } from '../utils/hybridSyncClient';
 import { BackgroundAccentLayer } from './BackgroundAccentLayer';
+import { FullscreenToggleButton } from './FullscreenToggleButton';
 import { getThemeMeta } from '../utils/appearanceMeta';
 import { DEFAULT_BELL_LOGO_URL } from '../utils/proTierLogic';
 
@@ -50,6 +51,8 @@ interface LoginScreenProps {
   masterLogoDataUrl?: string | null;
   developerWhatsappNumber?: string;
   externalRedirectError?: string | null;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onRegisterSchool: (newAccount: SchoolAccount) => Promise<void> | void;
   onResetSchoolPassword: (input: {
     username: string;
@@ -68,6 +71,8 @@ export function LoginScreen({
   masterLogoDataUrl,
   developerWhatsappNumber,
   externalRedirectError,
+  isFullscreen = false,
+  onToggleFullscreen,
   onRegisterSchool,
   onResetSchoolPassword,
   onSyncAccountsLookup,
@@ -477,7 +482,7 @@ export function LoginScreen({
         />
 
         <div className="relative z-10 w-full max-w-lg space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               data-testid="back-to-login-btn"
@@ -490,6 +495,13 @@ export function LoginScreen({
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               Kembali ke Halaman Login
             </button>
+            {onToggleFullscreen && (
+              <FullscreenToggleButton
+                isFullscreen={isFullscreen}
+                onToggle={onToggleFullscreen}
+                variant="compact"
+              />
+            )}
           </div>
 
           <div className="text-center space-y-2.5">
@@ -740,7 +752,7 @@ export function LoginScreen({
         />
 
         <div className="relative z-10 w-full max-w-lg space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               data-testid="back-to-login-from-forgot-btn"
@@ -754,6 +766,13 @@ export function LoginScreen({
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               Kembali ke Halaman Login
             </button>
+            {onToggleFullscreen && (
+              <FullscreenToggleButton
+                isFullscreen={isFullscreen}
+                onToggle={onToggleFullscreen}
+                variant="compact"
+              />
+            )}
           </div>
 
           <div className="text-center space-y-2.5">
@@ -975,6 +994,16 @@ export function LoginScreen({
         accent={appearance.bgAccent}
         isDark={themeMeta.isDark}
       />
+
+      {onToggleFullscreen && (
+        <div className="fixed top-3.5 right-3.5 sm:top-5 sm:right-5 z-20">
+          <FullscreenToggleButton
+            isFullscreen={isFullscreen}
+            onToggle={onToggleFullscreen}
+            variant="compact"
+          />
+        </div>
+      )}
 
       <div className="relative z-10 w-full max-w-md space-y-6">
         {/* Brand Header */}

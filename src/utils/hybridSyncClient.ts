@@ -27,6 +27,7 @@ const SCHOOL_TOKEN_STORAGE_KEY = 'bel_sekolah_sql_school_token_v1';
 
 let inMemorySchoolToken: string | null = null;
 let cachedDeviceSessionId: string | null = null;
+let netlifyFunctionsAbsentForSession = false;
 
 export function getDeviceSessionId(): string {
   if (cachedDeviceSessionId) return cachedDeviceSessionId;
@@ -126,7 +127,8 @@ async function buildApiHeaders(): Promise<Record<string, string>> {
 
 async function requestHybridApi<T extends Record<string, unknown>>(
   endpoint: string,
-  init?: RequestInit
+  init?: RequestInit,
+  options?: { forceProbe?: boolean }
 ): Promise<{
   available: boolean;
   configured: boolean;
@@ -144,6 +146,15 @@ async function requestHybridApi<T extends Record<string, unknown>>(
     };
   }
 
+  if (netlifyFunctionsAbsentForSession && !options?.forceProbe) {
+    return {
+      available: false,
+      configured: false,
+      status: 404,
+      data: null,
+    };
+  }
+
   try {
     const authHeaders = await buildApiHeaders();
     const res = await fetch(endpoint, {
@@ -156,6 +167,9 @@ async function requestHybridApi<T extends Record<string, unknown>>(
 
     const contentType = res.headers.get('content-type');
     if (!isJsonApiResponse(contentType, res.status)) {
+      if (res.status === 404) {
+        netlifyFunctionsAbsentForSession = true;
+      }
       return {
         available: false,
         configured: false,
@@ -164,17 +178,24 @@ async function requestHybridApi<T extends Record<string, unknown>>(
       };
     }
 
+    netlifyFunctionsAbsentForSession = false;
+
     const parsed = (await res.json()) as T & {
       ok?: boolean;
+      configured?: boolean;
       unconfigured?: boolean;
       error?: string;
     };
 
-    if (res.status === 503 && parsed.unconfigured) {
+    if (
+      parsed.unconfigured === true ||
+      parsed.configured === false ||
+      res.status === 503
+    ) {
       return {
         available: false,
         configured: false,
-        status: 503,
+        status: res.status,
         data: parsed,
         error: parsed.error,
       };
@@ -199,7 +220,8 @@ async function requestHybridApi<T extends Record<string, unknown>>(
 }
 
 export async function hybridFetchSyncData(
-  since?: string | null
+  since?: string | null,
+  options?: { forceProbe?: boolean }
 ): Promise<HybridSyncDataResponse> {
   const qs = since ? `?since=${encodeURIComponent(since)}` : '';
   const res = await requestHybridApi<{
@@ -211,9 +233,13 @@ export async function hybridFetchSyncData(
     activities?: SchoolActivityEntry[];
     supportMessages?: SupportChatMessage[];
     workspace?: HybridSyncWorkspacePayload | null;
-  }>(`/.netlify/functions/sync-data${qs}`, {
-    method: 'GET',
-  });
+  }>(
+    `/.netlify/functions/sync-data${qs}`,
+    {
+      method: 'GET',
+    },
+    options
+  );
 
   if (!res.configured || !res.data) {
     return {
@@ -683,6 +709,33 @@ export async function hybridFetchSupportMessages(
     ok: res.available,
     configured: res.configured,
     messages: Array.isArray(res.data?.messages) ? res.data.messages : [],
+    serverTime: res.data?.serverTime,
+    error: res.error,
+  };
+}
+
+export async function hybridDeleteSupportMessages(input: {
+  schoolId: string;
+  messageIds: string[];
+  clearAll?: boolean;
+}): Promise<{
+  ok: boolean;
+  configured: boolean;
+  deletedIds?: string[];
+  serverTime?: string;
+  error?: string;
+}> {
+  const res = await requestHybridApi<{
+    deletedIds?: string[];
+    serverTime?: string;
+  }>('/.netlify/functions/support-messages', {
+    method: 'DELETE',
+    body: JSON.stringify(input),
+  });
+  return {
+    ok: res.available,
+    configured: res.configured,
+    deletedIds: res.data?.deletedIds,
     serverTime: res.data?.serverTime,
     error: res.error,
   };

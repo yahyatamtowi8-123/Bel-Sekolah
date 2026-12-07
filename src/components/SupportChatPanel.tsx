@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCheck,
+  CheckSquare,
   Crown,
   MessageSquare,
   RefreshCw,
@@ -9,6 +10,8 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Square,
+  Trash2,
 } from 'lucide-react';
 import type {
   AuthSession,
@@ -37,6 +40,11 @@ interface SupportChatPanelProps {
     category: SupportChatCategory;
     text: string;
   }) => Promise<void> | void;
+  onDeleteMessages?: (
+    schoolId: string,
+    messageIds: string[],
+    clearAll?: boolean
+  ) => Promise<void> | void;
   onMarkThreadRead: (schoolId: string) => void;
   isSyncing: boolean;
   onManualSync: () => Promise<void> | void;
@@ -102,6 +110,7 @@ export function SupportChatPanel({
   selectedSchoolId,
   onSelectSchoolId,
   onSendMessage,
+  onDeleteMessages,
   onMarkThreadRead,
   isSyncing,
   onManualSync,
@@ -114,6 +123,12 @@ export function SupportChatPanel({
   const [unreadOnlyFilter, setUnreadOnlyFilter] = useState(false);
   const [sending, setSending] = useState(false);
   const [mobileShowChat, setMobileShowChat] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
+  const [confirmSingleId, setConfirmSingleId] = useState<string | null>(null);
+  const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -204,6 +219,240 @@ export function SupportChatPanel({
     if (activeMessageCount === 0) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeThread?.schoolId, activeMessageCount]);
+
+  // Reset message selection and inline delete confirmations when changing thread
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedMessageIds([]);
+    setConfirmSingleId(null);
+    setConfirmDeleteSelected(false);
+    setConfirmClearAll(false);
+  }, [activeThread?.schoolId]);
+
+  const toggleSelectMessageId = (id: string) => {
+    setSelectedMessageIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleConfirmSingleDelete = async (msgId: string) => {
+    if (!activeThread || !onDeleteMessages || deleting) return;
+    setDeleting(true);
+    try {
+      await onDeleteMessages(activeThread.schoolId, [msgId], false);
+      setConfirmSingleId(null);
+      setSelectedMessageIds((prev) => prev.filter((id) => id !== msgId));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleConfirmSelectedDelete = async () => {
+    if (
+      !activeThread ||
+      !onDeleteMessages ||
+      selectedMessageIds.length === 0 ||
+      deleting
+    ) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      await onDeleteMessages(activeThread.schoolId, selectedMessageIds, false);
+      setSelectedMessageIds([]);
+      setConfirmDeleteSelected(false);
+      setSelectionMode(false);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (!activeThread || !onDeleteMessages || deleting) return;
+    setDeleting(true);
+    try {
+      const allIds = activeThread.messages.map((m) => m.id);
+      await onDeleteMessages(activeThread.schoolId, allIds, true);
+      setSelectedMessageIds([]);
+      setConfirmClearAll(false);
+      setSelectionMode(false);
+      setConfirmSingleId(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const renderDeleteToolbar = () => {
+    if (!activeThread || !onDeleteMessages) return null;
+    const totalCount = activeThread.messages.length;
+    const selectedSet = new Set(selectedMessageIds);
+    const activeSelectedCount = activeThread.messages.filter((m) =>
+      selectedSet.has(m.id)
+    ).length;
+    const allSelected = totalCount > 0 && activeSelectedCount === totalCount;
+
+    return (
+      <div
+        data-testid="support-delete-bar"
+        className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 text-xs"
+      >
+        {confirmClearAll ? (
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-1.5 text-red-900 dark:text-red-200">
+            <span className="font-semibold">
+              Hapus seluruh {totalCount} pesan pada percakapan ini?
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="confirm-clear-all-btn"
+                disabled={deleting}
+                onClick={() => void handleConfirmClearAll()}
+                className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus Semua'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmClearAll(false)}
+                className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        ) : confirmDeleteSelected ? (
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-1.5 text-red-900 dark:text-red-200">
+            <span className="font-semibold">
+              Hapus {activeSelectedCount} pesan yang dipilih?
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="confirm-delete-selected-btn"
+                disabled={deleting}
+                onClick={() => void handleConfirmSelectedDelete()}
+                className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
+              >
+                {deleting ? 'Menghapus...' : `Ya, Hapus (${activeSelectedCount})`}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteSelected(false)}
+                className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Hapus Pesan
+              </span>
+              <span>·</span>
+              <span className="font-mono tabular-nums">
+                {totalCount > 0 ? `${totalCount} pesan` : 'Belum ada pesan'}
+              </span>
+              {selectionMode && (
+                <span className="font-semibold text-blue-700 dark:text-sky-300 font-mono tabular-nums">
+                  ({activeSelectedCount} dipilih)
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectionMode ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="select-all-messages-btn"
+                    disabled={totalCount === 0}
+                    onClick={() => {
+                      if (allSelected) {
+                        setSelectedMessageIds([]);
+                      } else {
+                        setSelectedMessageIds(
+                          activeThread.messages.map((m) => m.id)
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {allSelected ? (
+                      <CheckSquare className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" aria-hidden="true" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {allSelected ? 'Batal Semua' : 'Pilih Semua'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delete-selected-btn"
+                    disabled={activeSelectedCount === 0 || deleting}
+                    onClick={() => {
+                      setConfirmClearAll(false);
+                      setConfirmSingleId(null);
+                      setConfirmDeleteSelected(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    Hapus Terpilih ({activeSelectedCount})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cancel-select-messages-btn"
+                    onClick={() => {
+                      setSelectionMode(false);
+                      setSelectedMessageIds([]);
+                      setConfirmDeleteSelected(false);
+                    }}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    Selesai
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-testid="toggle-select-messages-btn"
+                    disabled={totalCount === 0}
+                    onClick={() => {
+                      setConfirmClearAll(false);
+                      setConfirmSingleId(null);
+                      setSelectionMode(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                    Pilih Pesan
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="clear-all-messages-btn"
+                    disabled={totalCount === 0 || deleting}
+                    onClick={() => {
+                      setConfirmSingleId(null);
+                      setConfirmDeleteSelected(false);
+                      setConfirmClearAll(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 text-[11px] font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    Hapus Semua Pesan
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -296,34 +545,117 @@ export function SupportChatPanel({
           const isReadByCounterparty = isMasterAdmin
             ? msg.readBySchool
             : msg.readByMaster;
+          const isSelected = selectedMessageIds.includes(msg.id);
+          const isConfirmingSingle = confirmSingleId === msg.id;
 
           return (
             <div
               key={msg.id}
               data-testid={`chat-msg-${msg.id}`}
-              className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
+              className={`flex items-start gap-2 ${
+                isOwn ? 'justify-end' : 'justify-start'
+              }`}
             >
+              {selectionMode && (
+                <label className="pt-2 shrink-0 flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => toggleSelectMessageId(msg.id)}
+                    aria-label={`Pilih pesan dari ${
+                      msg.senderRole === 'master_admin'
+                        ? 'Master Admin'
+                        : msg.senderName
+                    }`}
+                    className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                  />
+                </label>
+              )}
+
               <div
-                className={`max-w-[85%] sm:max-w-[75%] rounded-xl px-3.5 py-2.5 shadow-xs ${
+                onClick={() => {
+                  if (selectionMode) toggleSelectMessageId(msg.id);
+                }}
+                className={`max-w-[85%] sm:max-w-[75%] rounded-xl px-3.5 py-2.5 shadow-xs transition-all ${
+                  selectionMode ? 'cursor-pointer' : ''
+                } ${
+                  isSelected
+                    ? 'ring-2 ring-red-500 ring-offset-1 dark:ring-offset-slate-950'
+                    : ''
+                } ${
                   isOwn
                     ? 'bg-blue-700 dark:bg-sky-600 text-white rounded-br-xs'
                     : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-bl-xs'
                 }`}
               >
                 <div
-                  className={`flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold mb-1 ${
+                  className={`flex items-start justify-between gap-2 text-[10.5px] font-semibold mb-1 ${
                     isOwn
                       ? 'text-blue-100 dark:text-sky-100'
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  <span>
-                    {msg.senderRole === 'master_admin'
-                      ? 'Master Admin'
-                      : msg.senderName}
-                  </span>
-                  <span>·</span>
-                  <span>{SUPPORT_CATEGORY_LABELS[msg.category] || 'Umum'}</span>
+                  <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <span className="break-words">
+                      {msg.senderRole === 'master_admin'
+                        ? 'Master Admin'
+                        : msg.senderName}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{SUPPORT_CATEGORY_LABELS[msg.category] || 'Umum'}</span>
+                  </div>
+
+                  {onDeleteMessages && !selectionMode && (
+                    <div className="shrink-0 flex items-center gap-1">
+                      {isConfirmingSingle ? (
+                        <div className="inline-flex items-center gap-1 rounded bg-slate-950/25 dark:bg-slate-950/60 px-1.5 py-0.5">
+                          <span className="text-[10px]">Hapus?</span>
+                          <button
+                            type="button"
+                            data-testid={`confirm-delete-msg-${msg.id}`}
+                            disabled={deleting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleConfirmSingleDelete(msg.id);
+                            }}
+                            className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700 cursor-pointer"
+                          >
+                            Ya
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmSingleId(null);
+                            }}
+                            className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-white/30 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`delete-msg-btn-${msg.id}`}
+                          aria-label={`Hapus pesan "${msg.text.slice(0, 24)}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmClearAll(false);
+                            setConfirmDeleteSelected(false);
+                            setConfirmSingleId(msg.id);
+                          }}
+                          className={`rounded p-0.5 transition-colors cursor-pointer ${
+                            isOwn
+                              ? 'text-blue-100/80 hover:text-white hover:bg-white/15'
+                              : 'text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40'
+                          }`}
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <p className="text-xs sm:text-sm whitespace-pre-wrap break-words leading-relaxed">
@@ -457,6 +789,7 @@ export function SupportChatPanel({
           </button>
         </div>
 
+        {renderDeleteToolbar()}
         {renderMessageList()}
         {renderComposer()}
       </section>
@@ -670,6 +1003,7 @@ export function SupportChatPanel({
           </div>
         )}
 
+        {renderDeleteToolbar()}
         {renderMessageList()}
         {renderComposer()}
       </div>

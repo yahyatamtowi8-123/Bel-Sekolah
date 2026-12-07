@@ -1067,6 +1067,15 @@ export function AudioSettingsPanel({
           </button>
         </div>
 
+        {idVoices.length === 0 && (
+          <div
+            data-testid="cloud-tts-fallback-notice"
+            className="rounded-lg border border-blue-200 dark:border-sky-800 bg-blue-50/70 dark:bg-sky-950/40 px-3.5 py-2.5 text-xs text-blue-900 dark:text-sky-200"
+          >
+            <strong>Mode Suara Karakter Cloud Otomatis Aktif:</strong> Perangkat ini belum menyediakan voice Bahasa Indonesia bawaan. Aplikasi otomatis memutar suara pengumuman melalui mesin audio internal saat bel berbunyi.
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2 mb-1.5">

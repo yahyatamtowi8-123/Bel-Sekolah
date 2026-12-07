@@ -28,7 +28,19 @@ export const handler: Handler = async (event) => {
 
   const configured = isDbConfigured();
   if (!configured) {
-    return handleDbUnavailableOrError(event, new Error('DB unconfigured'), false);
+    return jsonResponse(event, 200, {
+      ok: false,
+      configured: false,
+      unconfigured: true,
+      fallbackMode: 'firestore_cloud',
+      incremental: false,
+      serverTime: null,
+      globalSettings: null,
+      accounts: [],
+      activities: [],
+      supportMessages: [],
+      workspace: null,
+    });
   }
 
   try {

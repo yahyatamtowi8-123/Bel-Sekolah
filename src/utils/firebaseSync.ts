@@ -55,6 +55,7 @@ import {
 } from './firestoreQuotaGuard';
 import {
   buildSupportThreadMeta,
+  computeThreadSummaryAfterDelete,
   sanitizeSupportId,
   sanitizeSupportMessage,
   threadSummaryToFallbackMessage,
@@ -1122,10 +1123,102 @@ export async function fetchSupportMessagesFromFirestore(options: {
   }
 }
 
+export async function deleteSupportMessagesInFirestore(options: {
+  schoolId: string;
+  messageIds: string[];
+  remainingMessages: SupportChatMessage[];
+  clearAll?: boolean;
+}): Promise<boolean> {
+  if (isFirestoreQuotaBlocked()) return false;
+  const safeSchoolId = sanitizeSupportId(options.schoolId);
+  if (!safeSchoolId) return false;
+
+  const threadRef = doc(db, 'support_threads', safeSchoolId);
+  const idsToDelete = new Set<string>(
+    options.messageIds
+      .map((id) => sanitizeSupportId(id))
+      .filter((id) => Boolean(id))
+  );
+
+  try {
+    if (options.clearAll) {
+      const existingSnap = await getDocs(
+        query(
+          collection(db, 'support_threads', safeSchoolId, 'messages'),
+          limit(150)
+        )
+      );
+      existingSnap.forEach((docSnap) => {
+        const cleanId = sanitizeSupportId(docSnap.id);
+        if (cleanId) idsToDelete.add(cleanId);
+      });
+    }
+
+    const threadSnap = await getDoc(threadRef);
+    const idList = Array.from(idsToDelete);
+
+    for (let i = 0; i < idList.length; i += 400) {
+      const chunk = idList.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const msgId of chunk) {
+        batch.delete(doc(db, 'support_threads', safeSchoolId, 'messages', msgId));
+      }
+      await batch.commit();
+    }
+
+    if (threadSnap.exists()) {
+      const summary = options.clearAll
+        ? null
+        : computeThreadSummaryAfterDelete(options.remainingMessages);
+      if (!summary) {
+        const batch = writeBatch(db);
+        batch.delete(threadRef);
+        await batch.commit();
+      } else {
+        const existingData = threadSnap.data() as Partial<SupportThreadSummaryDoc>;
+        const existingUnreadMaster =
+          typeof existingData.unreadForMaster === 'number' &&
+          Number.isFinite(existingData.unreadForMaster)
+            ? Math.max(0, Math.round(existingData.unreadForMaster))
+            : summary.unreadForMaster;
+        const existingUnreadSchool =
+          typeof existingData.unreadForSchool === 'number' &&
+          Number.isFinite(existingData.unreadForSchool)
+            ? Math.max(0, Math.round(existingData.unreadForSchool))
+            : summary.unreadForSchool;
+
+        await updateDoc(threadRef, {
+          lastMessageId: summary.lastMessageId,
+          lastMessageText: summary.lastMessageText,
+          lastSenderRole: summary.lastSenderRole,
+          lastCategory: summary.lastCategory,
+          lastCreatedAt: summary.lastCreatedAt,
+          unreadForMaster: Math.min(summary.unreadForMaster, existingUnreadMaster),
+          unreadForSchool: Math.min(summary.unreadForSchool, existingUnreadSchool),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    return true;
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaBlocked('write', err);
+      return false;
+    }
+    console.warn(
+      'Gagal menghapus pesan chat di Firestore:',
+      extractErrorText(err)
+    );
+    return false;
+  }
+}
+
 export function subscribeFirestoreSupportThreads(
   onUpdate: (payload: {
     messages: SupportChatMessage[];
     readClearedSchoolIdsForMaster: string[];
+    removedSchoolIds: string[];
   }) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
@@ -1140,6 +1233,12 @@ export function subscribeFirestoreSupportThreads(
     (snap) => {
       const messages: SupportChatMessage[] = [];
       const readClearedSchoolIdsForMaster: string[] = [];
+      const removedSchoolIds: string[] = [];
+      snap.docChanges().forEach((change) => {
+        if (change.type === 'removed') {
+          removedSchoolIds.push(sanitizeSupportId(change.doc.id));
+        }
+      });
       snap.forEach((docSnap) => {
         const data = docSnap.data() as Partial<SupportThreadSummaryDoc>;
         const preview = threadSummaryToFallbackMessage(data);
@@ -1153,7 +1252,11 @@ export function subscribeFirestoreSupportThreads(
           readClearedSchoolIdsForMaster.push(sanitizeSupportId(data.schoolId));
         }
       });
-      onUpdate({ messages, readClearedSchoolIdsForMaster });
+      onUpdate({
+        messages,
+        readClearedSchoolIdsForMaster,
+        removedSchoolIds,
+      });
     },
     (err) => {
       if (!auth.currentUser && isPermissionDeniedFirestoreError(err)) {
@@ -1173,7 +1276,10 @@ export function subscribeFirestoreSupportThreads(
 
 export function subscribeFirestoreSupportThreadMessages(
   schoolId: string,
-  onMessages: (messages: SupportChatMessage[]) => void,
+  onMessages: (
+    messages: SupportChatMessage[],
+    removedIds: string[]
+  ) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const safeSchoolId = sanitizeSupportId(schoolId);
@@ -1187,6 +1293,12 @@ export function subscribeFirestoreSupportThreadMessages(
     q,
     (snap) => {
       const list: SupportChatMessage[] = [];
+      const removedIds: string[] = [];
+      snap.docChanges().forEach((change) => {
+        if (change.type === 'removed') {
+          removedIds.push(sanitizeSupportId(change.doc.id));
+        }
+      });
       snap.forEach((docSnap) => {
         const clean = sanitizeSupportMessage(
           docSnap.data() as Partial<SupportChatMessage>
@@ -1195,7 +1307,7 @@ export function subscribeFirestoreSupportThreadMessages(
           list.push(clean);
         }
       });
-      onMessages(list);
+      onMessages(list, removedIds);
     },
     (err) => {
       try {

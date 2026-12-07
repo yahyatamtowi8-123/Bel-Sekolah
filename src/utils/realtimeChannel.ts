@@ -12,6 +12,12 @@ export type RealtimeSyncEvent =
   | { type: 'support_message'; message: SupportChatMessage }
   | { type: 'support_read'; schoolId: string; readerRole: UserRole }
   | { type: 'support_messages_sync'; messages: SupportChatMessage[] }
+  | {
+      type: 'support_deleted';
+      schoolId: string;
+      messageIds: string[];
+      clearAll?: boolean;
+    }
   | { type: 'school_accounts_updated'; accounts: SchoolAccount[] };
 
 export function broadcastRealtimeEvent(event: RealtimeSyncEvent): void {
@@ -30,6 +36,11 @@ export function broadcastRealtimeEvent(event: RealtimeSyncEvent): void {
 export function subscribeRealtimeChannel(handlers: {
   onSupportMessages?: (messages: SupportChatMessage[]) => void;
   onSupportRead?: (schoolId: string, readerRole: UserRole) => void;
+  onSupportDeleted?: (
+    schoolId: string,
+    messageIds: string[],
+    clearAll?: boolean
+  ) => void;
   onSchoolAccounts?: (accounts: SchoolAccount[]) => void;
 }): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -47,6 +58,12 @@ export function subscribeRealtimeChannel(handlers: {
           handlers.onSupportMessages?.(data.messages);
         } else if (data.type === 'support_read' && data.schoolId) {
           handlers.onSupportRead?.(data.schoolId, data.readerRole);
+        } else if (data.type === 'support_deleted' && data.schoolId) {
+          handlers.onSupportDeleted?.(
+            data.schoolId,
+            Array.isArray(data.messageIds) ? data.messageIds : [],
+            data.clearAll
+          );
         } else if (data.type === 'school_accounts_updated' && Array.isArray(data.accounts)) {
           handlers.onSchoolAccounts?.(data.accounts);
         }

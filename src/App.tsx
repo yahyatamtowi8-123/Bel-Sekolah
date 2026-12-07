@@ -83,6 +83,7 @@ import {
 } from './utils/proTierLogic';
 import {
   consumeGoogleRedirectResult,
+  deleteSupportMessagesInFirestore,
   emitFirestoreSyncSignal,
   fetchSupportMessagesFromFirestore,
   getFirestoreQuotaNoticeMessage,
@@ -106,6 +107,7 @@ import {
   getDeviceSessionId,
   hybridClaimProTrial,
   hybridDeleteSchoolAccount,
+  hybridDeleteSupportMessages,
   hybridFetchSupportMessages,
   hybridFetchSyncData,
   hybridLogSchoolActivity,
@@ -127,12 +129,15 @@ import {
   subscribeRealtimeChannel,
 } from './utils/realtimeChannel';
 import {
+  clearThreadSupportMessages,
   createSupportChatMessage,
+  filterOutDeletedSupportMessages,
   filterReadableMessageIdsForRole,
   getUnreadCountForMaster,
   getUnreadCountForSchool,
   markThreadMessagesRead,
   mergeSupportMessages,
+  removeSupportMessagesByIds,
   resolveOwnSupportSchoolId,
   sanitizeSupportId,
 } from './utils/supportChatLogic';
@@ -155,6 +160,7 @@ import {
   loadAuthSession,
   loadBroadcastLog,
   loadCustomPresets,
+  loadDeletedSupportMessageIds,
   loadGlobalAuthorCredit,
   loadGlobalDeveloperWhatsapp,
   loadGlobalMasterLogo,
@@ -174,6 +180,7 @@ import {
   saveAuthSession,
   saveBroadcastLog,
   saveCustomPresets,
+  saveDeletedSupportMessageIds,
   saveGlobalAuthorCredit,
   saveGlobalDeveloperWhatsapp,
   saveGlobalMasterLogo,
@@ -208,7 +215,14 @@ import {
 import { ClockAndStatusPanel } from './components/ClockAndStatusPanel';
 import { CopyScheduleModal } from './components/CopyScheduleModal';
 import { CustomPagingPanel } from './components/CustomPagingPanel';
+import { FullscreenToggleButton } from './components/FullscreenToggleButton';
 import { LoginScreen } from './components/LoginScreen';
+import {
+  exitDocumentFullscreen,
+  isDocumentFullscreen,
+  requestElementFullscreen,
+  toggleAppFullscreen,
+} from './utils/fullscreen';
 import { MasterNotificationBar } from './components/MasterNotificationBar';
 import { OpeningSplash } from './components/OpeningSplash';
 import { ProModePanel } from './components/ProModePanel';
@@ -239,10 +253,29 @@ function generateItemId(): string {
   return `sched-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const SPLASH_SHOWN_SESSION_KEY = 'bel_sekolah_splash_shown_v1';
+const OPENING_CHIME_PLAYED_SESSION_KEY = 'bel_sekolah_opening_chime_played_v1';
+
 function shouldSkipSplashOnBoot(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
-  return params.get('autostart') === '1' || params.get('nosplash') === '1';
+  if (params.get('autostart') === '1' || params.get('nosplash') === '1') {
+    return true;
+  }
+  try {
+    return window.sessionStorage.getItem(SPLASH_SHOWN_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markSplashShownForSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(SPLASH_SHOWN_SESSION_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function getScopeKey(session: AuthSession | null): string {
@@ -389,7 +422,11 @@ export default function App() {
     SchoolActivityEntry[]
   >(() => loadSchoolActivities());
   const [supportMessages, setSupportMessages] = useState<SupportChatMessage[]>(
-    () => loadSupportMessages()
+    () =>
+      filterOutDeletedSupportMessages(
+        loadSupportMessages(),
+        loadDeletedSupportMessageIds()
+      )
   );
   const [selectedSupportSchoolId, setSelectedSupportSchoolId] =
     useState<string>('');
@@ -514,9 +551,33 @@ export default function App() {
   const lastProcessedSignalMsRef = useRef<number>(0);
   const sqlConfiguredRef = useRef<boolean>(false);
   const autoExpiredHandledRef = useRef<string>('');
+  const deletedSupportIdsRef = useRef<string[]>(loadDeletedSupportMessageIds());
   const authSessionRef = useRef<AuthSession | null>(authSession);
   authSessionRef.current = authSession;
   const handleLoginSuccessRef = useRef<(session: AuthSession) => void>(() => {});
+
+  const recordDeletedSupportIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const merged = Array.from(
+      new Set([...deletedSupportIdsRef.current, ...ids])
+    ).slice(-500);
+    deletedSupportIdsRef.current = merged;
+    saveDeletedSupportMessageIds(merged);
+  }, []);
+
+  const mergeActiveSupportMessages = useCallback(
+    (local: SupportChatMessage[], remote: SupportChatMessage[]) => {
+      const cleanedRemote = filterOutDeletedSupportMessages(
+        remote,
+        deletedSupportIdsRef.current
+      );
+      return filterOutDeletedSupportMessages(
+        mergeSupportMessages(local, cleanedRemote),
+        deletedSupportIdsRef.current
+      );
+    },
+    []
+  );
 
   const scopeKey = getScopeKey(authSession);
   const isMasterAdmin = authSession?.role === 'master_admin';
@@ -602,31 +663,27 @@ export default function App() {
     root.style.setProperty('--app-font-sans', fontMeta.sansFamily);
   }, [effectiveAppearance.themeId, themeMeta.isDark, fontMeta.displayFamily, fontMeta.sansFamily]);
 
-  // Sync browser Fullscreen state
+  // Sync browser Fullscreen state (standard + WebKit)
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(isDocumentFullscreen());
     };
+    handleFsChange();
     document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
     };
   }, []);
 
   const requestAppFullscreen = useCallback(() => {
-    if (typeof document === 'undefined') return;
-    const el = document.documentElement;
-    if (!document.fullscreenElement && el.requestFullscreen) {
-      el.requestFullscreen().catch(() => {});
-    }
+    void requestElementFullscreen();
   }, []);
 
   const exitAppFullscreen = useCallback(() => {
-    if (typeof document === 'undefined') return;
-    if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
-    }
+    void exitDocumentFullscreen();
   }, []);
 
   const handleSelectView = useCallback(
@@ -638,21 +695,14 @@ export default function App() {
       setActiveView(view);
       if (view === 'display') {
         requestAppFullscreen();
-      } else {
-        exitAppFullscreen();
       }
     },
-    [isMasterAdmin, requestAppFullscreen, exitAppFullscreen]
+    [isMasterAdmin, requestAppFullscreen]
   );
 
   const handleToggleFullscreen = useCallback(() => {
-    if (typeof document === 'undefined') return;
-    if (document.fullscreenElement) {
-      exitAppFullscreen();
-    } else {
-      requestAppFullscreen();
-    }
-  }, [exitAppFullscreen, requestAppFullscreen]);
+    void toggleAppFullscreen();
+  }, []);
 
   const hydrateWorkspaceForScope = useCallback(
     (nextScope: string, fallbackSchoolName?: string) => {
@@ -733,15 +783,30 @@ export default function App() {
     return subscribeRealtimeChannel({
       onSupportMessages: (incoming) => {
         if (incoming.length > 0) {
-          setSupportMessages((prev) => mergeSupportMessages(prev, incoming));
+          setSupportMessages((prev) => mergeActiveSupportMessages(prev, incoming));
         } else {
-          setSupportMessages(loadSupportMessages());
+          setSupportMessages(
+            filterOutDeletedSupportMessages(
+              loadSupportMessages(),
+              deletedSupportIdsRef.current
+            )
+          );
         }
       },
       onSupportRead: (schoolId, readerRole) => {
         setSupportMessages((prev) => {
           const res = markThreadMessagesRead(prev, schoolId, readerRole);
           return res.changedIds.length > 0 ? res.next : prev;
+        });
+      },
+      onSupportDeleted: (schoolId, messageIds, clearAll) => {
+        recordDeletedSupportIds(messageIds);
+        setSupportMessages((prev) => {
+          const next = clearAll
+            ? clearThreadSupportMessages(prev, schoolId).next
+            : removeSupportMessagesByIds(prev, schoolId, messageIds).next;
+          saveSupportMessages(next);
+          return next;
         });
       },
       onSchoolAccounts: (incoming) => {
@@ -752,7 +817,7 @@ export default function App() {
         }
       },
     });
-  }, []);
+  }, [mergeActiveSupportMessages, recordDeletedSupportIds]);
 
   useEffect(() => {
     saveGlobalMasterLogo(masterLogoDataUrl);
@@ -836,6 +901,7 @@ export default function App() {
       sqlConfiguredRef.current = res.configured;
       if (!res.configured) {
         setCloudSqlStatus('unconfigured');
+        setCloudSqlError(null);
         return;
       }
       if (!res.available) {
@@ -860,7 +926,7 @@ export default function App() {
       }
       if (res.supportMessages.length > 0) {
         setSupportMessages((prev) =>
-          mergeSupportMessages(prev, res.supportMessages)
+          mergeActiveSupportMessages(prev, res.supportMessages)
         );
       }
 
@@ -948,9 +1014,10 @@ export default function App() {
   );
 
   const pullHybridSyncData = useCallback(
-    async (full = false): Promise<HybridSyncDataResponse> => {
+    async (full = false, forceProbe = false): Promise<HybridSyncDataResponse> => {
       const res = await hybridFetchSyncData(
-        full ? null : lastSqlSyncTimeRef.current
+        full ? null : lastSqlSyncTimeRef.current,
+        { forceProbe }
       );
       applyHybridSyncData(res);
       return res;
@@ -1610,7 +1677,7 @@ export default function App() {
       }
       if (Array.isArray(res.data.supportMessages)) {
         setSupportMessages((prev) =>
-          mergeSupportMessages(prev, res.data?.supportMessages ?? [])
+          mergeActiveSupportMessages(prev, res.data?.supportMessages ?? [])
         );
       }
     }
@@ -2323,13 +2390,13 @@ export default function App() {
           ]);
 
           if (firestoreMsgs.length > 0) {
-            merged = mergeSupportMessages(merged, firestoreMsgs);
+            merged = mergeActiveSupportMessages(merged, firestoreMsgs);
           }
           if (sqlChatRes?.ok && sqlChatRes.messages.length > 0) {
-            merged = mergeSupportMessages(merged, sqlChatRes.messages);
+            merged = mergeActiveSupportMessages(merged, sqlChatRes.messages);
           }
           if (sqlFullRes?.available && sqlFullRes.supportMessages.length > 0) {
-            merged = mergeSupportMessages(merged, sqlFullRes.supportMessages);
+            merged = mergeActiveSupportMessages(merged, sqlFullRes.supportMessages);
           }
         }
 
@@ -2343,7 +2410,7 @@ export default function App() {
             scopeSchool
           ).catch(() => ({ ok: false, messages: [] as SupportChatMessage[] }));
           if (sheetRes.ok && sheetRes.messages.length > 0) {
-            merged = mergeSupportMessages(merged, sheetRes.messages);
+            merged = mergeActiveSupportMessages(merged, sheetRes.messages);
           }
 
           if (isMasterAdmin) {
@@ -2358,7 +2425,7 @@ export default function App() {
           }
         }
 
-        setSupportMessages((prev) => mergeSupportMessages(prev, merged));
+        setSupportMessages((prev) => mergeActiveSupportMessages(prev, merged));
       } finally {
         if (!silent) setSupportSyncing(false);
       }
@@ -2371,6 +2438,7 @@ export default function App() {
       selectedSupportSchoolId,
       resolveActiveAppsScriptUrl,
       pullHybridSyncData,
+      mergeActiveSupportMessages,
     ]
   );
 
@@ -2381,10 +2449,19 @@ export default function App() {
   useEffect(() => {
     if (!canListenMasterSupport) return;
     const unsub = subscribeFirestoreSupportThreads(
-      ({ messages, readClearedSchoolIdsForMaster }) => {
+      ({ messages, readClearedSchoolIdsForMaster, removedSchoolIds }) => {
         setSupportMessages((prev) => {
-          let next =
-            messages.length > 0 ? mergeSupportMessages(prev, messages) : prev;
+          let next = prev;
+          for (const sid of removedSchoolIds) {
+            const cleared = clearThreadSupportMessages(next, sid);
+            if (cleared.deletedIds.length > 0) {
+              recordDeletedSupportIds(cleared.deletedIds);
+              next = cleared.next;
+            }
+          }
+          if (messages.length > 0) {
+            next = mergeActiveSupportMessages(next, messages);
+          }
           for (const sid of readClearedSchoolIdsForMaster) {
             const res = markThreadMessagesRead(next, sid, 'master_admin');
             if (res.changedIds.length > 0) {
@@ -2399,7 +2476,7 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [canListenMasterSupport]);
+  }, [canListenMasterSupport, mergeActiveSupportMessages, recordDeletedSupportIds]);
 
   // Live Firestore Subscription 1B: Active thread message stream (Master Admin selected school OR School Admin own thread)
   const activeRealtimeChatSchoolId = isMasterAdmin
@@ -2413,16 +2490,36 @@ export default function App() {
     if (!isOnline || !activeRealtimeChatSchoolId) return;
     const unsub = subscribeFirestoreSupportThreadMessages(
       activeRealtimeChatSchoolId,
-      (incoming) => {
-        if (incoming.length === 0) return;
-        setSupportMessages((prev) => mergeSupportMessages(prev, incoming));
+      (incoming, removedIds) => {
+        if (removedIds.length > 0) {
+          recordDeletedSupportIds(removedIds);
+        }
+        setSupportMessages((prev) => {
+          let next = prev;
+          if (removedIds.length > 0) {
+            next = removeSupportMessagesByIds(
+              next,
+              activeRealtimeChatSchoolId,
+              removedIds
+            ).next;
+          }
+          if (incoming.length > 0) {
+            next = mergeActiveSupportMessages(next, incoming);
+          }
+          return next;
+        });
       },
       () => {
         // Fallback sync paths remain active
       }
     );
     return () => unsub();
-  }, [isOnline, activeRealtimeChatSchoolId]);
+  }, [
+    isOnline,
+    activeRealtimeChatSchoolId,
+    mergeActiveSupportMessages,
+    recordDeletedSupportIds,
+  ]);
 
   useEffect(() => {
     if (!authSession || !isOnline) return;
@@ -2567,6 +2664,73 @@ export default function App() {
     ]
   );
 
+  const handleDeleteSupportMessages = useCallback(
+    async (schoolId: string, messageIds: string[], clearAll = false) => {
+      if (!authSession || !schoolId) return;
+      const targetSchoolId = sanitizeSupportId(schoolId);
+      if (!targetSchoolId) return;
+
+      const currentMessages = supportMessages;
+      let nextAll: SupportChatMessage[];
+      let deletedIds: string[];
+      let remainingForSchool: SupportChatMessage[];
+
+      if (clearAll) {
+        const cleared = clearThreadSupportMessages(currentMessages, targetSchoolId);
+        nextAll = cleared.next;
+        deletedIds = cleared.deletedIds;
+        remainingForSchool = [];
+      } else {
+        const removed = removeSupportMessagesByIds(
+          currentMessages,
+          targetSchoolId,
+          messageIds
+        );
+        nextAll = removed.next;
+        deletedIds = removed.deletedIds;
+        remainingForSchool = removed.remainingForSchool;
+      }
+
+      if (deletedIds.length === 0 && !clearAll) return;
+
+      recordDeletedSupportIds(deletedIds);
+      saveSupportMessages(nextAll);
+      setSupportMessages(nextAll);
+
+      broadcastRealtimeEvent({
+        type: 'support_deleted',
+        schoolId: targetSchoolId,
+        messageIds: deletedIds,
+        clearAll,
+      });
+
+      if (isOnline) {
+        await Promise.allSettled([
+          deleteSupportMessagesInFirestore({
+            schoolId: targetSchoolId,
+            messageIds: deletedIds,
+            remainingMessages: remainingForSchool,
+            clearAll,
+          }),
+          hybridDeleteSupportMessages({
+            schoolId: targetSchoolId,
+            messageIds: deletedIds,
+            clearAll,
+          }).then((res) => {
+            if (res.ok) triggerGlobalSyncSignal();
+          }),
+        ]);
+      }
+    },
+    [
+      authSession,
+      supportMessages,
+      recordDeletedSupportIds,
+      isOnline,
+      triggerGlobalSyncSignal,
+    ]
+  );
+
   const handleLoginSuccess = useCallback(
     (session: AuthSession) => {
       if (
@@ -2580,13 +2744,14 @@ export default function App() {
       intentionalLogoutRef.current = false;
       autoExpiredHandledRef.current = '';
       setTrialPromptSnoozedForId(null);
+      markSplashShownForSession();
+      setShowSplash(false);
       const nextScope = getScopeKey(session);
       const fallbackName =
         session.role === 'school_admin' ? session.schoolName : undefined;
       const scopedAudio = loadAudioSettings(nextScope);
       setRedirectLoginError(null);
 
-      setAuthTransition({ mode: 'login', schoolName: session.schoolName });
       hydrateWorkspaceForScope(nextScope, fallbackName);
       saveAuthSession(session);
       setAuthSession(session);
@@ -2624,11 +2789,27 @@ export default function App() {
         sessionIsPro
       );
 
-      // Unlock browser audio cleanly on login gesture and play welcoming chime if not muted
+      let chimeAlreadyPlayedInSession = false;
+      try {
+        chimeAlreadyPlayedInSession =
+          window.sessionStorage.getItem(OPENING_CHIME_PLAYED_SESSION_KEY) === '1';
+      } catch {
+        chimeAlreadyPlayedInSession = false;
+      }
+
+      // Unlock browser audio on login gesture; avoid repeating the opening bell chime if already played on initial entry
       void audioEngine.unlock().then((ok) => {
         if (ok) {
           setAudioUnlocked(true);
-          if (!effectiveLoginAudio.bellSoundMuted) {
+          if (
+            !chimeAlreadyPlayedInSession &&
+            !effectiveLoginAudio.bellSoundMuted
+          ) {
+            try {
+              window.sessionStorage.setItem(OPENING_CHIME_PLAYED_SESSION_KEY, '1');
+            } catch {
+              // ignore
+            }
             const chimePreset =
               openingSound.preset === 'custom' && openingSound.dataUrl
                 ? 'custom'
@@ -2648,10 +2829,6 @@ export default function App() {
           }
         }
       });
-
-      window.setTimeout(() => {
-        setAuthTransition(null);
-      }, 1050);
     },
     [
       hydrateWorkspaceForScope,
@@ -3544,6 +3721,7 @@ export default function App() {
             showAuthorCredit={showAuthorCredit}
             onFinish={(activated) => {
               if (activated) setAudioUnlocked(true);
+              markSplashShownForSession();
               setShowSplash(false);
             }}
           />
@@ -3563,6 +3741,8 @@ export default function App() {
           masterLogoDataUrl={masterLogoDataUrl}
           developerWhatsappNumber={developerWhatsappNumber}
           externalRedirectError={redirectLoginError}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={handleToggleFullscreen}
           onRegisterSchool={handleRegisterSchool}
           onResetSchoolPassword={handleResetSchoolPassword}
           onSyncAccountsLookup={handleSyncAccountsLookup}
@@ -3612,6 +3792,7 @@ export default function App() {
             showAuthorCredit={showAuthorCredit}
             onFinish={(activated) => {
               if (activated) setAudioUnlocked(true);
+              markSplashShownForSession();
               setShowSplash(false);
             }}
           />
@@ -3736,6 +3917,7 @@ export default function App() {
           showAuthorCredit={showAuthorCredit}
           onFinish={(activated) => {
             if (activated) setAudioUnlocked(true);
+            markSplashShownForSession();
             setShowSplash(false);
           }}
         />
@@ -3874,6 +4056,11 @@ export default function App() {
                   <span className="hidden sm:inline">Tampilan Utama Bel (Fullscreen)</span>
                 </button>
               ))}
+
+            <FullscreenToggleButton
+              isFullscreen={isFullscreen}
+              onToggle={handleToggleFullscreen}
+            />
           </div>
         </header>
 
@@ -4110,7 +4297,7 @@ export default function App() {
                 onSignInGoogle={() => void handleSignInGoogle()}
                 onSignOutGoogle={() => void handleSignOutGoogle()}
                 onPullFromAppsScript={() => void handlePullFromAppsScript()}
-                onRefreshCloudSql={() => void pullHybridSyncData(false)}
+                onRefreshCloudSql={() => void pullHybridSyncData(false, true)}
                 onRetryFirestoreQuota={() => void handleRetryFirestoreQuota()}
                 onProbeFirestoreQuota={() => void handleProbeFirestoreQuota()}
                 onLockedFeature={(featureName) =>
@@ -4145,6 +4332,7 @@ export default function App() {
                 selectedSchoolId={selectedSupportSchoolId}
                 onSelectSchoolId={setSelectedSupportSchoolId}
                 onSendMessage={handleSendSupportMessage}
+                onDeleteMessages={handleDeleteSupportMessages}
                 onMarkThreadRead={handleMarkSupportRead}
                 isSyncing={supportSyncing}
                 onManualSync={() => handleSyncSupportMessages(false)}

@@ -6,12 +6,16 @@ import {
   buildMasterNotificationDigest,
   buildSupportThreadMeta,
   buildSupportThreads,
+  clearThreadSupportMessages,
+  computeThreadSummaryAfterDelete,
   createSupportChatMessage,
+  filterOutDeletedSupportMessages,
   filterReadableMessageIdsForRole,
   getUnreadCountForMaster,
   getUnreadCountForSchool,
   markThreadMessagesRead,
   mergeSupportMessages,
+  removeSupportMessagesByIds,
   resolveOwnSupportSchoolId,
   sanitizeSupportMessage,
   threadSummaryToFallbackMessage,
@@ -341,6 +345,79 @@ test('filterReadableMessageIdsForRole only collects unread counterparty message 
   assert.deepEqual(
     filterReadableMessageIdsForRole(list, 'sch_1', 'school_admin'),
     ['m_m1']
+  );
+});
+
+test('removeSupportMessagesByIds, clearThreadSupportMessages, filterOutDeletedSupportMessages, and computeThreadSummaryAfterDelete handle scoped deletions cleanly', () => {
+  const s1a = createSupportChatMessage({
+    id: 'msg_1',
+    schoolId: 'sch_1',
+    schoolName: 'SMAN 1',
+    schoolUsername: 'sman1',
+    senderRole: 'school_admin',
+    senderName: 'Admin SMAN 1',
+    category: 'akun',
+    text: 'Pesan pertama',
+    createdAt: '2026-12-06T08:00:00.000Z',
+  })!;
+  const s1b = createSupportChatMessage({
+    id: 'msg_2',
+    schoolId: 'sch_1',
+    schoolName: 'SMAN 1',
+    schoolUsername: 'sman1',
+    senderRole: 'master_admin',
+    senderName: 'Master Admin',
+    category: 'umum',
+    text: 'Balasan Master',
+    createdAt: '2026-12-06T08:01:00.000Z',
+  })!;
+  const s1c = createSupportChatMessage({
+    id: 'msg_3',
+    schoolId: 'sch_1',
+    schoolName: 'SMAN 1',
+    schoolUsername: 'sman1',
+    senderRole: 'school_admin',
+    senderName: 'Admin SMAN 1',
+    category: 'pro',
+    text: 'Pesan terakhir',
+    createdAt: '2026-12-06T08:02:00.000Z',
+  })!;
+  const s2a = createSupportChatMessage({
+    id: 'msg_other',
+    schoolId: 'sch_2',
+    schoolName: 'SMAN 2',
+    schoolUsername: 'sman2',
+    senderRole: 'school_admin',
+    senderName: 'Admin SMAN 2',
+    category: 'umum',
+    text: 'Sekolah lain',
+    createdAt: '2026-12-06T08:03:00.000Z',
+  })!;
+
+  const all = [s1a, s1b, s1c, s2a];
+  const delOne = removeSupportMessagesByIds(all, 'sch_1', ['msg_3', 'msg_other']);
+  assert.deepEqual(delOne.deletedIds, ['msg_3']);
+  assert.equal(delOne.remainingForSchool.length, 2);
+  assert.equal(delOne.next.length, 3);
+  assert.ok(delOne.next.some((m) => m.id === 'msg_other'));
+
+  const summary = computeThreadSummaryAfterDelete(delOne.remainingForSchool);
+  assert.ok(summary);
+  assert.equal(summary.lastMessageId, 'msg_2');
+  assert.equal(summary.lastSenderRole, 'master_admin');
+  assert.equal(summary.unreadForMaster, 1);
+  assert.equal(summary.unreadForSchool, 1);
+
+  const cleared = clearThreadSupportMessages(delOne.next, 'sch_1');
+  assert.deepEqual(cleared.deletedIds, ['msg_1', 'msg_2']);
+  assert.equal(cleared.next.length, 1);
+  assert.equal(cleared.next[0].id, 'msg_other');
+  assert.equal(computeThreadSummaryAfterDelete([]), null);
+
+  const filtered = filterOutDeletedSupportMessages(all, ['msg_2', 'msg_other']);
+  assert.deepEqual(
+    filtered.map((m) => m.id),
+    ['msg_1', 'msg_3']
   );
 });
 

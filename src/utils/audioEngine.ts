@@ -12,6 +12,14 @@ import {
   selectBestVoiceFromList,
   splitAnnouncementPhrases,
 } from './scheduleLogic';
+import {
+  computeCloudTtsPlaybackParams,
+  getPreferredTtsEndpointOrder,
+  normalizeTtsLangCode,
+  shouldAttemptLocalSpeech,
+  splitTextForCloudTts,
+  type TtsLangCode,
+} from './ttsStrategy';
 
 export interface PlaybackCallbacks {
   onStageChange: (stage: PlaybackStage, title: string) => void;
@@ -30,6 +38,11 @@ class SchoolAudioEngine {
   private activeAudioElement: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
   private decodedBufferCache = new Map<string, AudioBuffer>();
+  private ttsAudioBufferCache = new Map<string, AudioBuffer>();
+  private ttsBytesCache = new Map<string, ArrayBuffer>();
+  private unavailableTtsEndpoints = new Set<'dev_api' | 'netlify_fn'>();
+  private failedLocalSpeechLangs = new Set<string>();
+  private voicesWarmupDone = false;
   private activeOscillators: OscillatorNode[] = [];
   private activeGains: GainNode[] = [];
   private keepaliveOsc: OscillatorNode | null = null;
@@ -100,13 +113,6 @@ class SchoolAudioEngine {
           window.speechSynthesis.getVoices();
           if (window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
-          }
-          // Prime mobile Chrome Android / iOS Safari Web Speech engine inside user gesture
-          if (!this.isUnlocked && !window.speechSynthesis.speaking) {
-            const primer = new SpeechSynthesisUtterance(' ');
-            primer.volume = 0;
-            primer.rate = 1.4;
-            window.speechSynthesis.speak(primer);
           }
         } catch {
           // Ignore browser-specific warmup quirks
@@ -386,6 +392,11 @@ class SchoolAudioEngine {
     }
 
     const steps: PlaybackStep[] = buildPlaybackSteps(request, settings);
+
+    // Pre-fetch Cloud TTS audio during opening chime if local voice for a target language is unavailable
+    if (!settings.voiceAnnouncementMuted) {
+      void this.prefetchSequenceSpeech(steps, settings);
+    }
 
     try {
       for (const step of steps) {
@@ -930,13 +941,329 @@ class SchoolAudioEngine {
     await this.waitMs(Math.ceil(totalDurationMs) + 80, runId);
   }
 
+  private async waitForDeviceVoices(maxWaitMs = 350): Promise<SpeechSynthesisVoice[]> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return [];
+    }
+    const synth = window.speechSynthesis;
+    const initial = synth.getVoices();
+    if (initial.length > 0 || this.voicesWarmupDone) {
+      return initial;
+    }
+
+    return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        this.voicesWarmupDone = true;
+        window.clearTimeout(timerId);
+        try {
+          synth.removeEventListener('voiceschanged', onVoicesChanged);
+        } catch {
+          // ignore
+        }
+        resolve(synth.getVoices());
+      };
+
+      const onVoicesChanged = () => {
+        if (synth.getVoices().length > 0) {
+          finish();
+        }
+      };
+
+      try {
+        synth.addEventListener('voiceschanged', onVoicesChanged);
+      } catch {
+        // ignore
+      }
+      const timerId = window.setTimeout(finish, maxWaitMs);
+    });
+  }
+
+  private async prefetchSequenceSpeech(
+    steps: PlaybackStep[],
+    settings: AudioSettings
+  ): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const voices = await this.waitForDeviceVoices(250);
+    for (const step of steps) {
+      if (step.stage !== 'speech_id' && step.stage !== 'speech_en') continue;
+      const lang = step.lang ?? 'id-ID';
+      const preferredUri =
+        lang === 'id-ID'
+          ? settings.preferredVoiceIdUri
+          : settings.preferredVoiceEnUri;
+      const useLocal = shouldAttemptLocalSpeech({
+        voices,
+        lang,
+        preferredUri,
+        failedLocalLangs: this.failedLocalSpeechLangs,
+        isOnline: true,
+        hasSpeechSynthesisApi:
+          typeof window !== 'undefined' && 'speechSynthesis' in window,
+      });
+      if (useLocal) continue;
+
+      const tl = normalizeTtsLangCode(lang);
+      const chunks = splitTextForCloudTts(step.text ?? '', 160);
+      for (const chunk of chunks.slice(0, 3)) {
+        void this.fetchCloudTtsBytes(tl, chunk);
+      }
+    }
+  }
+
+  private async fetchCloudTtsBytes(
+    tl: TtsLangCode,
+    chunkText: string
+  ): Promise<ArrayBuffer | null> {
+    const clean = chunkText.trim();
+    if (!clean) return null;
+    const cacheKey = `${tl}:${clean}`;
+    const existing = this.ttsBytesCache.get(cacheKey);
+    if (existing) return existing;
+
+    const hostname =
+      typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+    const order = getPreferredTtsEndpointOrder(hostname);
+    const params = `tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(clean)}`;
+
+    for (const endpoint of order) {
+      if (this.unavailableTtsEndpoints.has(endpoint)) continue;
+      const url =
+        endpoint === 'dev_api'
+          ? `/api/tts?${params}`
+          : `/.netlify/functions/tts?${params}`;
+      try {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 7500);
+        const res = await fetch(url, {
+          method: 'GET',
+          signal: controller.signal,
+        }).finally(() => window.clearTimeout(timeoutId));
+
+        if (res.status === 404) {
+          this.unavailableTtsEndpoints.add(endpoint);
+          continue;
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || (!ct.includes('audio') && !ct.includes('octet-stream'))) {
+          continue;
+        }
+        const buf = await res.arrayBuffer();
+        if (!buf || buf.byteLength < 128) continue;
+
+        if (this.ttsBytesCache.size >= 40) {
+          const oldest = this.ttsBytesCache.keys().next().value;
+          if (oldest) this.ttsBytesCache.delete(oldest);
+        }
+        this.ttsBytesCache.set(cacheKey, buf);
+        return buf;
+      } catch {
+        // Try next endpoint
+      }
+    }
+
+    return null;
+  }
+
+  private async getCloudTtsAudioBuffer(
+    ctx: AudioContext,
+    tl: TtsLangCode,
+    chunkText: string
+  ): Promise<AudioBuffer | null> {
+    const clean = chunkText.trim();
+    if (!clean) return null;
+    const cacheKey = `${tl}:${clean}`;
+    const cached = this.ttsAudioBufferCache.get(cacheKey);
+    if (cached) return cached;
+
+    const bytes = await this.fetchCloudTtsBytes(tl, clean);
+    if (!bytes) return null;
+
+    try {
+      // Pass a fresh slice copy because decodeAudioData detaches the input ArrayBuffer
+      const decoded = await ctx.decodeAudioData(bytes.slice(0));
+      if (this.ttsAudioBufferCache.size >= 40) {
+        const oldest = this.ttsAudioBufferCache.keys().next().value;
+        if (oldest) this.ttsAudioBufferCache.delete(oldest);
+      }
+      this.ttsAudioBufferCache.set(cacheKey, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private async playCloudTtsChunk(
+    tl: TtsLangCode,
+    chunkText: string,
+    playbackRate: number,
+    detuneCents: number,
+    volume: number,
+    runId: number
+  ): Promise<boolean> {
+    if (this.activePlaybackId !== runId || !chunkText.trim()) return false;
+
+    const ctx = this.ensureAudioContext();
+    if (ctx) {
+      if (ctx.state !== 'running') {
+        await ctx.resume().catch(() => {});
+      }
+      const buffer = await this.getCloudTtsAudioBuffer(ctx, tl, chunkText);
+      if (buffer && this.activePlaybackId === runId) {
+        const playedViaWebAudio = await new Promise<boolean>((resolve) => {
+          try {
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            source.playbackRate.setValueAtTime(playbackRate, ctx.currentTime);
+            if ('detune' in source && typeof source.detune?.setValueAtTime === 'function') {
+              source.detune.setValueAtTime(detuneCents, ctx.currentTime);
+            }
+
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(
+              Math.max(0.05, Math.min(1, volume)),
+              ctx.currentTime
+            );
+
+            source.connect(gain);
+            gain.connect(this.getOutputNode(ctx));
+
+            this.activeBufferSource = source;
+            this.activeGains.push(gain);
+
+            let settled = false;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              this.activeCancelHandlers.delete(cancelHandler);
+              window.clearTimeout(guardTimer);
+              this.activeTimeouts.delete(guardTimer);
+              if (this.activeBufferSource === source) {
+                this.activeBufferSource = null;
+              }
+              try {
+                source.disconnect();
+                gain.disconnect();
+              } catch {
+                // ignore
+              }
+              resolve(ok);
+            };
+            const cancelHandler = () => finish(false);
+            this.activeCancelHandlers.add(cancelHandler);
+
+            const expectedMs = Math.ceil(
+              (buffer.duration / Math.max(0.6, playbackRate)) * 1000
+            );
+            const guardTimer = window.setTimeout(() => {
+              finish(true);
+            }, Math.min(20000, Math.max(1500, expectedMs + 800)));
+            this.activeTimeouts.add(guardTimer);
+
+            source.onended = () => finish(true);
+            source.start(0);
+          } catch {
+            resolve(false);
+          }
+        });
+
+        if (playedViaWebAudio) return true;
+        if (this.activePlaybackId !== runId) return false;
+      }
+    }
+
+    // Direct HTML5 Audio fallback if Web Audio proxy endpoints aren't served on a static host
+    if (this.activePlaybackId !== runId) return false;
+    const directUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(
+      tl
+    )}&q=${encodeURIComponent(chunkText.trim())}`;
+
+    return new Promise<boolean>((resolve) => {
+      if (this.activePlaybackId !== runId) {
+        resolve(false);
+        return;
+      }
+      const audio = new Audio(directUrl);
+      audio.volume = Math.max(0, Math.min(1, volume));
+      audio.playbackRate = playbackRate;
+      this.activeAudioElement = audio;
+
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        this.activeCancelHandlers.delete(cancelHandler);
+        window.clearTimeout(guardTimer);
+        this.activeTimeouts.delete(guardTimer);
+        if (this.activeAudioElement === audio) {
+          this.activeAudioElement = null;
+        }
+        resolve(ok);
+      };
+      const cancelHandler = () => finish(false);
+      this.activeCancelHandlers.add(cancelHandler);
+
+      const guardTimer = window.setTimeout(() => finish(true), 16000);
+      this.activeTimeouts.add(guardTimer);
+
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      audio.play().catch(() => finish(false));
+    });
+  }
+
+  private async speakViaCloudTts(
+    text: string,
+    lang: 'id-ID' | 'en-US',
+    rate: number,
+    pitch: number,
+    settings: AudioSettings,
+    runId: number
+  ): Promise<boolean> {
+    if (this.activePlaybackId !== runId || !text.trim()) return false;
+    const tl = normalizeTtsLangCode(lang);
+    const chunks = splitTextForCloudTts(text, 160);
+    if (!chunks.length) return false;
+
+    const { playbackRate, detuneCents } = computeCloudTtsPlaybackParams(
+      rate,
+      pitch,
+      settings.voiceGender,
+      settings.voiceCharacter ?? 'natural_netral'
+    );
+
+    let anyPlayed = false;
+    for (let i = 0; i < chunks.length; i++) {
+      if (this.activePlaybackId !== runId) return false;
+      const ok = await this.playCloudTtsChunk(
+        tl,
+        chunks[i],
+        playbackRate,
+        detuneCents,
+        settings.speechVolume,
+        runId
+      );
+      if (ok) anyPlayed = true;
+      if (i < chunks.length - 1 && this.activePlaybackId === runId) {
+        await this.waitMs(110, runId);
+      }
+    }
+    return anyPlayed;
+  }
+
   private async speakText(
     text: string,
     lang: 'id-ID' | 'en-US',
     settings: AudioSettings,
     runId: number
   ): Promise<void> {
-    if (this.activePlaybackId !== runId || !text.trim()) {
+    if (
+      this.activePlaybackId !== runId ||
+      !text.trim() ||
+      settings.speechVolume <= 0
+    ) {
       return;
     }
 
@@ -963,7 +1290,7 @@ class SchoolAudioEngine {
     }
   }
 
-  private speakUtteranceChunk(
+  private async speakUtteranceChunk(
     text: string,
     lang: 'id-ID' | 'en-US',
     rate: number,
@@ -971,20 +1298,83 @@ class SchoolAudioEngine {
     settings: AudioSettings,
     runId: number
   ): Promise<void> {
-    return new Promise((resolve) => {
-      if (this.activePlaybackId !== runId || !text.trim()) {
-        resolve();
+    if (this.activePlaybackId !== runId || !text.trim()) {
+      return;
+    }
+
+    const voices = await this.waitForDeviceVoices(350);
+    if (this.activePlaybackId !== runId) return;
+
+    const preferredUri =
+      lang === 'id-ID'
+        ? settings.preferredVoiceIdUri
+        : settings.preferredVoiceEnUri;
+    const isOnline =
+      typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    const hasSpeechApi =
+      typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+    const shouldTryLocal = shouldAttemptLocalSpeech({
+      voices,
+      lang,
+      preferredUri,
+      failedLocalLangs: this.failedLocalSpeechLangs,
+      isOnline,
+      hasSpeechSynthesisApi: hasSpeechApi,
+    });
+
+    if (!shouldTryLocal) {
+      const playedCloud = await this.speakViaCloudTts(
+        text,
+        lang,
+        rate,
+        pitch,
+        settings,
+        runId
+      );
+      if (playedCloud || !hasSpeechApi) {
         return;
       }
+    }
 
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        const fallbackMs = Math.max(1200, Math.min(5000, text.length * 50));
-        this.waitMs(fallbackMs, runId).then(resolve);
+    if (!hasSpeechApi) {
+      const fallbackMs = Math.max(1200, Math.min(5000, text.length * 50));
+      await this.waitMs(fallbackMs, runId);
+      return;
+    }
+
+    const localSucceeded = await this.tryLocalSpeechSynthesis(
+      text,
+      lang,
+      rate,
+      pitch,
+      settings,
+      voices,
+      runId
+    );
+
+    if (!localSucceeded && this.activePlaybackId === runId) {
+      this.failedLocalSpeechLangs.add(lang);
+      await this.speakViaCloudTts(text, lang, rate, pitch, settings, runId);
+    }
+  }
+
+  private tryLocalSpeechSynthesis(
+    text: string,
+    lang: 'id-ID' | 'en-US',
+    rate: number,
+    pitch: number,
+    settings: AudioSettings,
+    voices: SpeechSynthesisVoice[],
+    runId: number
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (this.activePlaybackId !== runId || !text.trim()) {
+        resolve(true);
         return;
       }
 
       const synth = window.speechSynthesis;
-      const voices = synth.getVoices();
       const selectedVoice = selectBestVoice(
         voices,
         lang,
@@ -1009,16 +1399,38 @@ class SchoolAudioEngine {
       utterance.volume = Math.max(0, Math.min(1, settings.speechVolume));
 
       let settled = false;
-      const done = () => {
+      let startedSpeaking = false;
+      const createdAt = Date.now();
+
+      const finish = (spokenOk: boolean) => {
         if (settled) return;
         settled = true;
-        this.activeCancelHandlers.delete(done);
+        this.activeCancelHandlers.delete(cancelHandler);
         window.clearTimeout(watchdogId);
+        window.clearTimeout(startupGuardId);
         this.activeTimeouts.delete(watchdogId);
+        this.activeTimeouts.delete(startupGuardId);
         window.clearInterval(pollId);
-        resolve();
+        resolve(spokenOk);
       };
-      this.activeCancelHandlers.add(done);
+
+      const cancelHandler = () => finish(true);
+      this.activeCancelHandlers.add(cancelHandler);
+
+      // If HarmonyOS/Android SpeechSynthesis fails to begin speaking within 1150ms,
+      // cancel and switch seamlessly to Web Audio Cloud TTS.
+      const startupGuardId = window.setTimeout(() => {
+        if (!startedSpeaking && !synth.speaking) {
+          try {
+            synth.cancel();
+            this.lastSpeechCancelAt = Date.now();
+          } catch {
+            // ignore
+          }
+          finish(false);
+        }
+      }, 1150);
+      this.activeTimeouts.add(startupGuardId);
 
       const watchdogTimeout =
         voices.length === 0
@@ -1026,14 +1438,13 @@ class SchoolAudioEngine {
           : estimatedDurationMs + 3500;
 
       const watchdogId = window.setTimeout(() => {
-        done();
+        finish(startedSpeaking);
       }, watchdogTimeout);
       this.activeTimeouts.add(watchdogId);
 
-      let startedSpeaking = false;
       const pollId = window.setInterval(() => {
         if (this.activePlaybackId !== runId) {
-          done();
+          finish(true);
           return;
         }
         if (synth.paused) {
@@ -1046,16 +1457,23 @@ class SchoolAudioEngine {
         if (synth.speaking) {
           startedSpeaking = true;
         } else if (startedSpeaking) {
-          done();
+          finish(true);
         }
       }, 150);
 
-      utterance.onend = () => done();
-      utterance.onerror = () => done();
+      utterance.onstart = () => {
+        startedSpeaking = true;
+      };
+      utterance.onend = () => {
+        const elapsed = Date.now() - createdAt;
+        // Immediate <140ms onend without ever starting signals unsupported local TTS
+        finish(startedSpeaking || elapsed > 220);
+      };
+      utterance.onerror = () => finish(false);
 
       const triggerSpeak = () => {
         if (settled || this.activePlaybackId !== runId) {
-          done();
+          finish(true);
           return;
         }
         try {
@@ -1064,7 +1482,7 @@ class SchoolAudioEngine {
           }
           synth.speak(utterance);
         } catch {
-          done();
+          finish(false);
         }
       };
 

@@ -4,6 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import {
+  fetchUpstreamTtsMpeg,
+  sanitizeCloudTtsParams,
+} from './netlify/functions/_lib/ttsProxy';
 
 export default defineConfig(() => {
   return {
@@ -92,11 +96,48 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
           navigateFallback: 'index.html',
         },
       }),
+      {
+        name: 'local-cloud-tts-dev-proxy',
+        configureServer(server) {
+          server.middlewares.use('/api/tts', async (req, res, next) => {
+            if (req.method !== 'GET') {
+              return next();
+            }
+            try {
+              const reqUrl = new URL(req.url || '/', 'http://localhost');
+              const parsed = sanitizeCloudTtsParams(
+                reqUrl.searchParams.get('tl'),
+                reqUrl.searchParams.get('q')
+              );
+              if (!parsed) {
+                res.statusCode = 400;
+                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                res.end(JSON.stringify({ ok: false, error: 'Missing query text' }));
+                return;
+              }
+              const audio = await fetchUpstreamTtsMpeg(parsed.tl, parsed.q);
+              if (!audio) {
+                res.statusCode = 502;
+                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                res.end(JSON.stringify({ ok: false, error: 'Upstream TTS unavailable' }));
+                return;
+              }
+              res.statusCode = 200;
+              res.setHeader('Content-Type', audio.contentType);
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+              res.end(Buffer.from(audio.bytes));
+            } catch {
+              res.statusCode = 500;
+              res.end();
+            }
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

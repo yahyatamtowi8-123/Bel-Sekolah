@@ -413,3 +413,122 @@ export function filterReadableMessageIdsForRole(
   return ids;
 }
 
+export function filterOutDeletedSupportMessages(
+  messages: SupportChatMessage[],
+  deletedIds: Iterable<string>
+): SupportChatMessage[] {
+  const blocked = new Set<string>();
+  for (const id of deletedIds) {
+    const safe = sanitizeSupportId(id);
+    if (safe) blocked.add(safe);
+  }
+  if (blocked.size === 0) return messages;
+  return messages.filter((m) => !blocked.has(sanitizeSupportId(m.id)));
+}
+
+export function removeSupportMessagesByIds(
+  messages: SupportChatMessage[],
+  schoolId: string,
+  messageIds: string[]
+): {
+  next: SupportChatMessage[];
+  remainingForSchool: SupportChatMessage[];
+  deletedIds: string[];
+} {
+  const targetSchoolId = sanitizeSupportId(schoolId);
+  const requestedSet = new Set(
+    messageIds.map((id) => sanitizeSupportId(id)).filter((id) => Boolean(id))
+  );
+  if (!targetSchoolId || requestedSet.size === 0) {
+    return {
+      next: messages,
+      remainingForSchool: messages.filter((m) => m.schoolId === targetSchoolId),
+      deletedIds: [],
+    };
+  }
+
+  const deletedIds: string[] = [];
+  const next: SupportChatMessage[] = [];
+  const remainingForSchool: SupportChatMessage[] = [];
+
+  for (const msg of messages) {
+    if (msg.schoolId === targetSchoolId && requestedSet.has(sanitizeSupportId(msg.id))) {
+      deletedIds.push(msg.id);
+      continue;
+    }
+    next.push(msg);
+    if (msg.schoolId === targetSchoolId) {
+      remainingForSchool.push(msg);
+    }
+  }
+
+  remainingForSchool.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+  return {
+    next,
+    remainingForSchool,
+    deletedIds,
+  };
+}
+
+export function clearThreadSupportMessages(
+  messages: SupportChatMessage[],
+  schoolId: string
+): {
+  next: SupportChatMessage[];
+  deletedIds: string[];
+} {
+  const targetSchoolId = sanitizeSupportId(schoolId);
+  if (!targetSchoolId) {
+    return { next: messages, deletedIds: [] };
+  }
+  const deletedIds: string[] = [];
+  const next: SupportChatMessage[] = [];
+  for (const msg of messages) {
+    if (msg.schoolId === targetSchoolId) {
+      deletedIds.push(msg.id);
+    } else {
+      next.push(msg);
+    }
+  }
+  return { next, deletedIds };
+}
+
+export function computeThreadSummaryAfterDelete(
+  remainingForSchool: SupportChatMessage[]
+): {
+  lastMessageId: string;
+  lastMessageText: string;
+  lastSenderRole: UserRole;
+  lastCategory: SupportChatCategory;
+  lastCreatedAt: string;
+  unreadForMaster: number;
+  unreadForSchool: number;
+} | null {
+  if (remainingForSchool.length === 0) return null;
+  const sorted = [...remainingForSchool].sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt)
+  );
+  const last = sorted[sorted.length - 1];
+  let unreadForMaster = 0;
+  let unreadForSchool = 0;
+  for (const msg of sorted) {
+    if (msg.senderRole === 'school_admin' && !msg.readByMaster) {
+      unreadForMaster += 1;
+    }
+    if (msg.senderRole === 'master_admin' && !msg.readBySchool) {
+      unreadForSchool += 1;
+    }
+  }
+  return {
+    lastMessageId: sanitizeSupportId(last.id),
+    lastMessageText: last.text.trim().slice(0, MAX_CHAT_MESSAGE_LENGTH) || '-',
+    lastSenderRole:
+      last.senderRole === 'master_admin' ? 'master_admin' : 'school_admin',
+    lastCategory: normalizeSupportCategory(last.category),
+    lastCreatedAt: last.createdAt.slice(0, 40),
+    unreadForMaster,
+    unreadForSchool,
+  };
+}
+

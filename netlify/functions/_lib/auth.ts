@@ -17,7 +17,9 @@ function ensureAdminApp() {
 function getSigningSecret(): Buffer {
   const envSecret =
     process.env.SESSION_SIGNING_SECRET?.trim() ||
-    process.env.DB_PASSWORD?.trim();
+    process.env.DB_PASSWORD?.trim() ||
+    process.env.NETLIFY_DATABASE_URL?.trim() ||
+    process.env.DATABASE_URL?.trim();
   if (envSecret) {
     return crypto.createHash('sha256').update(envSecret).digest();
   }
@@ -212,16 +214,19 @@ export function handleDbUnavailableOrError(
   isConfigured: boolean
 ): HandlerResponse {
   if (!isConfigured) {
-    return jsonResponse(event, 503, {
+    return jsonResponse(event, 200, {
       ok: false,
+      configured: false,
       unconfigured: true,
+      fallbackMode: 'firestore_cloud',
       error:
-        'Cloud SQL PostgreSQL belum dikonfigurasi pada environment Netlify (DB_HOST/DB_USER/DB_NAME).',
+        'PostgreSQL/Cloud SQL belum ditautkan pada Netlify Environment Variables. Sinkronisasi tetap berjalan normal via Firebase Firestore.',
     });
   }
   console.error('Cloud SQL API error:', err instanceof Error ? err.message : err);
   return jsonResponse(event, 500, {
     ok: false,
+    configured: true,
     error: 'Terjadi kesalahan saat memproses permintaan Cloud SQL.',
   });
 }

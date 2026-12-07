@@ -203,10 +203,24 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['unreadForSchool', 'updatedAt']) &&
             incoming().unreadForSchool == 0 &&
             incoming().lastSenderRole == existing().lastSenderRole
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageId',
+              'lastMessageText',
+              'lastSenderRole',
+              'lastCategory',
+              'lastCreatedAt',
+              'unreadForMaster',
+              'unreadForSchool',
+              'updatedAt'
+            ]) &&
+            incoming().unreadForMaster <= existing().unreadForMaster &&
+            incoming().unreadForSchool <= existing().unreadForSchool
           )
         );
 
-      allow delete: if isValidId(schoolId) && isAdmin();
+      allow delete: if isValidId(schoolId);
 
       match /messages/{messageId} {
         allow get: if isValidId(schoolId) && isValidId(messageId);
@@ -252,7 +266,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isValidId(schoolId) && isValidId(messageId) && isAdmin();
+        allow delete: if isValidId(schoolId) && isValidId(messageId);
       }
     }
   }

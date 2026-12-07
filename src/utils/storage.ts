@@ -52,6 +52,7 @@ const STORAGE_KEYS = {
   GLOBAL_DEV_WHATSAPP: 'bel_sekolah_global_dev_whatsapp_v1',
   SCHOOL_ACTIVITIES: 'bel_sekolah_activities_v1',
   SUPPORT_MESSAGES: SUPPORT_MESSAGES_STORAGE_KEY,
+  DELETED_SUPPORT_IDS: 'bel_sekolah_deleted_support_ids_v1',
 };
 
 function scopedKey(baseKey: string, scopeKey?: string): string {
@@ -634,3 +635,36 @@ export function saveSupportMessages(messages: SupportChatMessage[]): void {
     // ignore
   }
 }
+
+export function loadDeletedSupportMessageIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DELETED_SUPPORT_IDS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .slice(-500);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeletedSupportMessageIds(ids: string[]): void {
+  try {
+    const unique = Array.from(
+      new Set(
+        ids
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+      )
+    ).slice(-500);
+    localStorage.setItem(
+      STORAGE_KEYS.DELETED_SUPPORT_IDS,
+      JSON.stringify(unique)
+    );
+  } catch {
+    // ignore
+  }
+}
+

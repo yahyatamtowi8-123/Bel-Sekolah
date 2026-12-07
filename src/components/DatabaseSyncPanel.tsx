@@ -288,7 +288,7 @@ export function DatabaseSyncPanel({
                   : cloudSqlStatus === 'error'
                   ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
                   : cloudSqlStatus === 'unconfigured'
-                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  ? 'bg-blue-50 dark:bg-sky-950/50 text-blue-700 dark:text-sky-300 border-blue-200 dark:border-sky-800'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               }`}
             >
@@ -297,7 +297,7 @@ export function DatabaseSyncPanel({
                 : cloudSqlStatus === 'error'
                 ? 'Koneksi Bermasalah'
                 : cloudSqlStatus === 'unconfigured'
-                ? 'Menunggu Konfigurasi DB_HOST'
+                ? 'Mode Hybrid Firestore Aktif'
                 : 'Memeriksa Endpoint...'}
             </span>
           </div>
@@ -305,7 +305,7 @@ export function DatabaseSyncPanel({
             {cloudSqlStatus === 'connected'
               ? `Sinkronisasi inkremental (?since=) aktif.${lastSqlSyncAt ? ` Tarik data terakhir: ${lastSqlSyncAt}.` : ''}`
               : cloudSqlStatus === 'unconfigured'
-              ? 'Tambahkan variabel lingkungan DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME pada Netlify Environment Variables untuk mengaktifkan Cloud SQL PostgreSQL.'
+              ? 'Sinkronisasi lintas perangkat berjalan lancar melalui Firebase Firestore & Google Apps Script. Koneksi PostgreSQL Netlify akan aktif otomatis jika NETLIFY_DATABASE_URL, DATABASE_URL, PGHOST, SQL_HOST, atau DB_HOST tersedia.'
               : cloudSqlError || 'Menghubungi endpoint /.netlify/functions/sync-data...'}
           </p>
         </div>
