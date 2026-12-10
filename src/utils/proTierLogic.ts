@@ -13,6 +13,7 @@ import type {
   SpeechEnergyLevel,
   VoiceCharacterPresetId,
 } from '../types/bell';
+import { normalizeAlertSoundPreferences } from './alertToneLogic';
 
 export const DEFAULT_BELL_LOGO_URL = '/default-bell-logo.svg';
 export const DEFAULT_PRO_MONTHLY_PRICE = 75_000;
@@ -594,7 +595,13 @@ export function resolveEffectiveAudioSettings(
   settings: AudioSettings,
   isProActive: boolean
 ): AudioSettings {
-  if (isProActive) return settings;
+  const normalizedAlertTones = normalizeAlertSoundPreferences(settings.alertTones);
+  if (isProActive) {
+    return {
+      ...settings,
+      alertTones: normalizedAlertTones,
+    };
+  }
 
   const nextOpeningChime =
     settings.openingChime === 'custom' || settings.openingChime === 'custom_notes'
@@ -619,6 +626,7 @@ export function resolveEffectiveAudioSettings(
     preferredVoiceIdUri: '',
     preBellChime: 'pre_bell_ping',
     preBellSpeakEnabled: false,
+    alertTones: normalizedAlertTones,
   };
 }
 

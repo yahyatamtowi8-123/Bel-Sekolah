@@ -20,6 +20,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type {
+  AlertToneChannel,
+  AlertToneItemConfig,
   AudioSettings,
   BellChimeScope,
   ChimePresetId,
@@ -54,6 +56,7 @@ import {
 import { DEFAULT_AUDIO_SETTINGS } from '../data/defaultSchedules';
 import { translateIdToEn } from '../utils/idToEnTranslator';
 import { CustomChimeEditor } from './CustomChimeEditor';
+import { AlertTonesSettingsCard } from './AlertTonesSettingsCard';
 
 export type AudioSubView =
   | 'karakter'
@@ -72,6 +75,10 @@ interface AudioSettingsPanelProps {
     customDataUrl: string | null,
     customNotes?: CustomBellNote[],
     volumeOverride?: number
+  ) => void;
+  onPreviewAlertTone?: (
+    channel: AlertToneChannel,
+    item: AlertToneItemConfig
   ) => void;
   onTestFullSequence: (request: PlaybackRequest) => void;
 }
@@ -125,6 +132,7 @@ export function AudioSettingsPanel({
   onUpdateSettings,
   onLockedFeature,
   onPreviewChime,
+  onPreviewAlertTone,
   onTestFullSequence,
 }: AudioSettingsPanelProps) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -1504,6 +1512,7 @@ export function AudioSettingsPanel({
 
       {/* Pre-Bell & Background Keepalive Controls */}
       {activeSubMenu === 'otomasi_audio' && (
+      <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         <section
           aria-label="Pengingat Pra-Bel Otomatis"
@@ -2010,6 +2019,26 @@ export function AudioSettingsPanel({
           </div>
         </section>
       </div>
+
+      <AlertTonesSettingsCard
+        value={settings.alertTones}
+        isMasterAdmin={false}
+        variant="card"
+        onChange={(nextAlertTones) =>
+          onUpdateSettings({
+            ...settings,
+            alertTones: nextAlertTones,
+          })
+        }
+        onPreviewTone={(channel, item) => {
+          if (onPreviewAlertTone) {
+            onPreviewAlertTone(channel, item);
+          } else {
+            void audioEngine.playAlertTone(channel, item, { isPreview: true });
+          }
+        }}
+      />
+      </>
       )}
     </div>
   );

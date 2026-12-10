@@ -9,6 +9,8 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePrecisionTicker } from './hooks/usePrecisionTicker';
 import { useWakeLock } from './hooks/useWakeLock';
 import type {
+  AlertToneChannel,
+  AlertToneItemConfig,
   AppearanceSettings,
   AudioSettings,
   AuthSession,
@@ -36,6 +38,12 @@ import type {
   WeeklySchedule,
 } from './types/bell';
 import { audioEngine } from './utils/audioEngine';
+import {
+  detectNewIncomingMessageAlert,
+  detectNewNotificationAlert,
+  normalizeAlertSoundPreferences,
+  type NotificationSnapshot,
+} from './utils/alertToneLogic';
 import {
   getFontMeta,
   getThemeMeta,
@@ -552,9 +560,19 @@ export default function App() {
   const sqlConfiguredRef = useRef<boolean>(false);
   const autoExpiredHandledRef = useRef<string>('');
   const deletedSupportIdsRef = useRef<string[]>(loadDeletedSupportMessageIds());
+  const knownIncomingMsgIdsRef = useRef<{ scope: string; ids: Set<string> } | null>(
+    null
+  );
+  const notificationSnapshotRef = useRef<{
+    scope: string;
+    snapshot: NotificationSnapshot;
+  } | null>(null);
+  const suppressInitialSyncAlertRef = useRef<boolean>(false);
   const authSessionRef = useRef<AuthSession | null>(authSession);
   authSessionRef.current = authSession;
-  const handleLoginSuccessRef = useRef<(session: AuthSession) => void>(() => {});
+  const handleLoginSuccessRef = useRef<
+    (session: AuthSession, freshAccount?: SchoolAccount) => void
+  >(() => {});
 
   const recordDeletedSupportIds = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
@@ -915,6 +933,14 @@ export default function App() {
       setLastSqlSyncAt(formatClock24(new Date()));
       lastSqlSyncTimeRef.current = res.serverTime;
 
+      const isInitialCloudHydration = !cloudHydratedRef.current;
+      if (isInitialCloudHydration) {
+        suppressInitialSyncAlertRef.current = true;
+        window.setTimeout(() => {
+          suppressInitialSyncAlertRef.current = false;
+        }, 50);
+      }
+
       if (res.globalSettings) {
         applyGlobalRemote(res.globalSettings);
       }
@@ -961,6 +987,9 @@ export default function App() {
           setAudioSettings((prev) => ({
             ...prev,
             ...ws.audioSettings,
+            alertTones: ws.audioSettings?.alertTones
+              ? normalizeAlertSoundPreferences(ws.audioSettings.alertTones)
+              : prev.alertTones,
           }));
         }
         if (
@@ -2731,14 +2760,117 @@ export default function App() {
     ]
   );
 
+  const handlePreviewAlertTone = useCallback(
+    (channel: AlertToneChannel, item: AlertToneItemConfig) => {
+      void audioEngine.playAlertTone(channel, item, { isPreview: true });
+    },
+    []
+  );
+
+  // Real-time Incoming Support Message Tone Trigger
+  useEffect(() => {
+    if (!authSession) {
+      knownIncomingMsgIdsRef.current = null;
+      return;
+    }
+
+    const ownSupportSchoolId =
+      authSession.role === 'school_admin'
+        ? resolveOwnSupportSchoolId(authSession)
+        : undefined;
+    const isBaselineForScope =
+      !knownIncomingMsgIdsRef.current ||
+      knownIncomingMsgIdsRef.current.scope !== scopeKey;
+
+    const detection = detectNewIncomingMessageAlert({
+      messages: supportMessages,
+      knownIds: isBaselineForScope ? null : knownIncomingMsgIdsRef.current!.ids,
+      currentRole: authSession.role,
+      ownSchoolId: ownSupportSchoolId,
+    });
+
+    knownIncomingMsgIdsRef.current = {
+      scope: scopeKey,
+      ids: detection.nextKnownIds,
+    };
+
+    if (
+      !isBaselineForScope &&
+      !suppressInitialSyncAlertRef.current &&
+      !authTransition &&
+      detection.newestIncoming
+    ) {
+      const alertCfg = normalizeAlertSoundPreferences(
+        settingsRef.current.alertTones
+      ).incomingMessage;
+      if (alertCfg.enabled) {
+        void audioEngine.playAlertTone('incoming_message', alertCfg);
+      }
+    }
+  }, [authSession, authTransition, scopeKey, supportMessages]);
+
+  // Real-time Notification Tone Trigger (new registrations / Pro requests for Master Admin, status/Pro updates for School Admin)
+  useEffect(() => {
+    if (!authSession) {
+      notificationSnapshotRef.current = null;
+      return;
+    }
+
+    const ownSchoolId =
+      authSession.role === 'school_admin'
+        ? currentSchoolAccount?.id || authSession.schoolId || authSession.userId
+        : undefined;
+    const isBaselineForScope =
+      !notificationSnapshotRef.current ||
+      notificationSnapshotRef.current.scope !== scopeKey;
+
+    const detection = detectNewNotificationAlert({
+      accounts: schoolAccounts,
+      previousSnapshot: isBaselineForScope
+        ? null
+        : notificationSnapshotRef.current!.snapshot,
+      currentRole: authSession.role,
+      ownSchoolId,
+    });
+
+    notificationSnapshotRef.current = {
+      scope: scopeKey,
+      snapshot: detection.nextSnapshot,
+    };
+
+    if (
+      !isBaselineForScope &&
+      !suppressInitialSyncAlertRef.current &&
+      !authTransition &&
+      detection.shouldPlay
+    ) {
+      const alertCfg = normalizeAlertSoundPreferences(
+        settingsRef.current.alertTones
+      ).notification;
+      if (alertCfg.enabled) {
+        void audioEngine.playAlertTone('notification', alertCfg);
+      }
+    }
+  }, [
+    authSession,
+    authTransition,
+    currentSchoolAccount?.id,
+    schoolAccounts,
+    scopeKey,
+  ]);
+
   const handleLoginSuccess = useCallback(
-    (session: AuthSession) => {
+    (session: AuthSession, freshAccount?: SchoolAccount) => {
       if (
         authSessionRef.current &&
         authSessionRef.current.role === session.role &&
         authSessionRef.current.userId === session.userId
       ) {
         return;
+      }
+
+      if (freshAccount && session.role === 'school_admin') {
+        setSchoolAccounts((prev) => mergeSchoolAccounts(prev, [freshAccount]));
       }
 
       intentionalLogoutRef.current = false;
@@ -2773,13 +2905,15 @@ export default function App() {
 
       const targetAcc =
         session.role === 'school_admin'
-          ? schoolAccounts.find(
+          ? freshAccount ??
+            schoolAccounts.find(
               (acc) =>
                 acc.id === session.schoolId ||
                 acc.id === session.userId ||
                 normalizeUsernameSlug(acc.username) ===
                   normalizeUsernameSlug(session.username)
-            ) ?? null
+            ) ??
+            null
           : null;
       const sessionIsPro =
         session.role === 'master_admin' ||
@@ -3993,6 +4127,10 @@ export default function App() {
                   handleSelectView('pro');
                   setProSubView('verifikasi');
                 }}
+                onNavigateToAlertSettings={() => {
+                  handleSelectView('backup');
+                  setBackupSubView('identitas');
+                }}
               />
             )}
 
@@ -4244,6 +4382,7 @@ export default function App() {
                 isProActive={isProActive}
                 onUpdateSettings={handleUpdateAudioSettings}
                 onPreviewChime={handlePreviewChime}
+                onPreviewAlertTone={handlePreviewAlertTone}
                 onTestFullSequence={triggerPlayback}
                 onLockedFeature={(featureName) =>
                   setLockedFeatureModal(featureName)
@@ -4286,6 +4425,8 @@ export default function App() {
                 lastSqlSyncAt={lastSqlSyncAt}
                 cloudSqlError={cloudSqlError}
                 onUpdateIdentity={handleUpdateIdentity}
+                onUpdateAudioSettings={handleUpdateAudioSettings}
+                onPreviewAlertTone={handlePreviewAlertTone}
                 openingSound={openingSound}
                 onUpdateOpeningSound={handleUpdateOpeningSound}
                 developerWhatsappNumber={developerWhatsappNumber}

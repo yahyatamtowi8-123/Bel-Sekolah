@@ -69,7 +69,7 @@ export const AUDIO_SUB_MENUS: SubMenuItem<AudioSubView>[] = [
   { id: 'karakter', label: 'Karakter Suara' },
   { id: 'nada_bel', label: 'Nada Bel & MP3' },
   { id: 'voice_jeda', label: 'Voice & Jeda' },
-  { id: 'otomasi_audio', label: 'Pra-Bel & Latar' },
+  { id: 'otomasi_audio', label: 'Pra-Bel, Nada & Latar' },
 ];
 
 export function getHistorySubMenus(isMasterAdmin: boolean): SubMenuItem<HistorySubView>[] {
@@ -86,7 +86,7 @@ export function getBackupSubMenus(isMasterAdmin: boolean): SubMenuItem<BackupSub
   if (isMasterAdmin) {
     return [
       { id: 'cloud_sync', label: 'Cloud SQL, Sinyal & Sheets' },
-      { id: 'identitas', label: 'Identitas & Logo Utama' },
+      { id: 'identitas', label: 'Identitas, Logo & Nada' },
       { id: 'json_backup', label: 'Cadangan JSON' },
       { id: 'reset', label: 'Reset' },
     ];

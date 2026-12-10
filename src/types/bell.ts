@@ -335,6 +335,31 @@ export interface AudioSettings {
   preBellCustomTextId?: string;
   preBellCustomTextEn?: string;
   backgroundKeepaliveEnabled: boolean;
+  alertTones?: AlertSoundPreferences;
+}
+
+export type AlertToneChannel = 'notification' | 'incoming_message';
+
+export type AlertTonePresetId =
+  | 'notif_chime'
+  | 'notif_bell'
+  | 'notif_sparkle'
+  | 'msg_pop'
+  | 'msg_marimba'
+  | 'msg_ping'
+  | 'custom';
+
+export interface AlertToneItemConfig {
+  enabled: boolean;
+  preset: AlertTonePresetId;
+  volume: number; // 0.05 to 1
+  customDataUrl: string | null;
+  customName: string | null;
+}
+
+export interface AlertSoundPreferences {
+  notification: AlertToneItemConfig;
+  incomingMessage: AlertToneItemConfig;
 }
 
 export interface SchoolIdentity {

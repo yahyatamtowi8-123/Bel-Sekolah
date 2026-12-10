@@ -5,6 +5,7 @@ import {
   Crown,
   RefreshCw,
   UserPlus,
+  Volume2,
   X,
 } from 'lucide-react';
 import type { SchoolAccount } from '../types/bell';
@@ -17,6 +18,7 @@ interface MasterNotificationBarProps {
   onRefresh?: () => void;
   onNavigateToRegistrations: () => void;
   onNavigateToProVerifications: () => void;
+  onNavigateToAlertSettings?: () => void;
 }
 
 function formatShortDate(iso?: string): string {
@@ -38,6 +40,7 @@ export function MasterNotificationBar({
   onRefresh,
   onNavigateToRegistrations,
   onNavigateToProVerifications,
+  onNavigateToAlertSettings,
 }: MasterNotificationBarProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -130,6 +133,21 @@ export function MasterNotificationBar({
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              {onNavigateToAlertSettings && (
+                <button
+                  type="button"
+                  data-testid="notif-bar-alert-settings-btn"
+                  onClick={() => {
+                    setOpen(false);
+                    onNavigateToAlertSettings();
+                  }}
+                  title="Pengaturan Nada Notifikasi"
+                  aria-label="Buka Pengaturan Nada Notifikasi"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
               {onRefresh && (
                 <button
                   type="button"

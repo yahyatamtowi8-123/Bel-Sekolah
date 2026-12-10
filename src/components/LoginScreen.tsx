@@ -61,7 +61,7 @@ interface LoginScreenProps {
     newPassword: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onSyncAccountsLookup: (identifier?: string) => Promise<SchoolAccount[]>;
-  onLoginSuccess: (session: AuthSession) => void;
+  onLoginSuccess: (session: AuthSession, account?: SchoolAccount) => void;
 }
 
 export function LoginScreen({
@@ -145,15 +145,18 @@ export function LoginScreen({
 
       if (sqlLogin.configured) {
         if (sqlLogin.ok && sqlLogin.account) {
-          onLoginSuccess({
-            role: 'school_admin',
-            userId: sqlLogin.account.id,
-            username: sqlLogin.account.username,
-            email: sqlLogin.account.email,
-            schoolId: sqlLogin.account.id,
-            schoolName: sqlLogin.account.schoolName,
-            loggedInAt: new Date().toISOString(),
-          });
+          onLoginSuccess(
+            {
+              role: 'school_admin',
+              userId: sqlLogin.account.id,
+              username: sqlLogin.account.username,
+              email: sqlLogin.account.email,
+              schoolId: sqlLogin.account.id,
+              schoolName: sqlLogin.account.schoolName,
+              loggedInAt: new Date().toISOString(),
+            },
+            sqlLogin.account
+          );
           return;
         }
 
@@ -199,15 +202,18 @@ export function LoginScreen({
         return;
       }
 
-      onLoginSuccess({
-        role: 'school_admin',
-        userId: account.id,
-        username: account.username,
-        email: account.email,
-        schoolId: account.id,
-        schoolName: account.schoolName,
-        loggedInAt: new Date().toISOString(),
-      });
+      onLoginSuccess(
+        {
+          role: 'school_admin',
+          userId: account.id,
+          username: account.username,
+          email: account.email,
+          schoolId: account.id,
+          schoolName: account.schoolName,
+          loggedInAt: new Date().toISOString(),
+        },
+        account
+      );
     } finally {
       setSubmittingLogin(false);
     }

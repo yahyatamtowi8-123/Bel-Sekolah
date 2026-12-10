@@ -1,4 +1,7 @@
 import type {
+  AlertToneChannel,
+  AlertToneItemConfig,
+  AlertTonePresetId,
   AudioSettings,
   ChimePresetId,
   CustomBellNote,
@@ -7,6 +10,7 @@ import type {
   PlaybackStep,
   VoiceGenderPreference,
 } from '../types/bell';
+import { resolvePlayableAlertPreset } from './alertToneLogic';
 import {
   buildPlaybackSteps,
   selectBestVoiceFromList,
@@ -49,6 +53,14 @@ class SchoolAudioEngine {
   private keepaliveGain: GainNode | null = null;
   private currentStage: PlaybackStage = 'idle';
   private lastSpeechCancelAt = 0;
+  private lastAlertPlayedAt: Record<AlertToneChannel, number> = {
+    notification: 0,
+    incoming_message: 0,
+  };
+  private activeAlertAudio: Record<AlertToneChannel, HTMLAudioElement | null> = {
+    notification: null,
+    incoming_message: null,
+  };
 
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -377,6 +389,262 @@ class SchoolAudioEngine {
         this.currentStage = 'idle';
       }
     }
+  }
+
+  /**
+   * Plays a brief notification or incoming-message alert tone WITHOUT stopping
+   * or interrupting an active school bell sequence.
+   */
+  public async playAlertTone(
+    channel: AlertToneChannel,
+    config: AlertToneItemConfig,
+    options?: { isPreview?: boolean }
+  ): Promise<boolean> {
+    if (!config.enabled && !options?.isPreview) {
+      return false;
+    }
+
+    const nowMs = Date.now();
+    if (!options?.isPreview && nowMs - this.lastAlertPlayedAt[channel] < 250) {
+      return false;
+    }
+    this.lastAlertPlayedAt[channel] = nowMs;
+
+    const resolved = resolvePlayableAlertPreset(config, channel);
+    const vol = Math.max(0.05, Math.min(1, resolved.volume));
+
+    const prevChannelAudio = this.activeAlertAudio[channel];
+    if (prevChannelAudio) {
+      try {
+        prevChannelAudio.pause();
+        prevChannelAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.activeAlertAudio[channel] = null;
+    }
+
+    const ctx = this.ensureAudioContext();
+    if (ctx && ctx.state !== 'running') {
+      await ctx.resume().catch(() => {});
+    }
+
+    if (resolved.customDataUrl) {
+      if (ctx && ctx.state === 'running') {
+        const buffer = await this.decodeDataUrlBuffer(ctx, resolved.customDataUrl);
+        if (buffer) {
+          const played = await new Promise<boolean>((resolve) => {
+            try {
+              const source = ctx.createBufferSource();
+              source.buffer = buffer;
+              const gain = ctx.createGain();
+              gain.gain.setValueAtTime(vol, ctx.currentTime);
+              source.connect(gain);
+              gain.connect(ctx.destination);
+
+              let settled = false;
+              const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(guard);
+                try {
+                  source.disconnect();
+                  gain.disconnect();
+                } catch {
+                  // ignore
+                }
+                resolve(ok);
+              };
+
+              const maxMs = Math.min(
+                10000,
+                Math.max(800, Math.ceil(buffer.duration * 1000) + 300)
+              );
+              const guard = window.setTimeout(() => {
+                try {
+                  source.stop();
+                } catch {
+                  // ignore
+                }
+                finish(true);
+              }, maxMs);
+
+              source.onended = () => finish(true);
+              source.start(0);
+            } catch {
+              resolve(false);
+            }
+          });
+          if (played) return true;
+        }
+      }
+
+      // Fallback HTMLAudio playback if Web Audio is blocked or decoding fails
+      const playedHtml = await new Promise<boolean>((resolve) => {
+        try {
+          const audio = new Audio(resolved.customDataUrl!);
+          audio.volume = vol;
+          this.activeAlertAudio[channel] = audio;
+
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(guard);
+            if (this.activeAlertAudio[channel] === audio) {
+              this.activeAlertAudio[channel] = null;
+            }
+            resolve(ok);
+          };
+
+          const guard = window.setTimeout(() => {
+            try {
+              audio.pause();
+            } catch {
+              // ignore
+            }
+            finish(true);
+          }, 9000);
+
+          audio.onended = () => finish(true);
+          audio.onerror = () => finish(false);
+          audio.play().catch(() => finish(false));
+        } catch {
+          resolve(false);
+        }
+      });
+      if (playedHtml) return true;
+    }
+
+    return this.playSynthesizedAlertPreset(resolved.preset, vol);
+  }
+
+  private async playSynthesizedAlertPreset(
+    preset: Exclude<AlertTonePresetId, 'custom'>,
+    volume: number
+  ): Promise<boolean> {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return false;
+    if (ctx.state !== 'running') {
+      await ctx.resume().catch(() => {});
+    }
+    if (ctx.state !== 'running') return false;
+
+    interface AlertNote {
+      freq: number;
+      startOffsetSec: number;
+      durationSec: number;
+      type?: OscillatorType;
+      gainScale?: number;
+      harmonicRatio?: number;
+      harmonicWeight?: number;
+    }
+
+    let notes: AlertNote[];
+    switch (preset) {
+      case 'notif_bell':
+        notes = [
+          { freq: 659.25, startOffsetSec: 0.0, durationSec: 0.42, gainScale: 0.85, harmonicRatio: 2, harmonicWeight: 0.3 },
+          { freq: 987.77, startOffsetSec: 0.14, durationSec: 0.65, gainScale: 0.9, harmonicRatio: 2, harmonicWeight: 0.28 },
+        ];
+        break;
+      case 'notif_sparkle':
+        notes = [
+          { freq: 1046.5, startOffsetSec: 0.0, durationSec: 0.25, gainScale: 0.72, harmonicRatio: 2, harmonicWeight: 0.2 },
+          { freq: 1318.51, startOffsetSec: 0.1, durationSec: 0.28, gainScale: 0.78, harmonicRatio: 2, harmonicWeight: 0.22 },
+          { freq: 1567.98, startOffsetSec: 0.2, durationSec: 0.5, gainScale: 0.85, harmonicRatio: 2, harmonicWeight: 0.24 },
+        ];
+        break;
+      case 'msg_pop':
+        notes = [
+          { freq: 698.46, startOffsetSec: 0.0, durationSec: 0.14, type: 'triangle', gainScale: 0.9 },
+          { freq: 932.33, startOffsetSec: 0.09, durationSec: 0.22, type: 'triangle', gainScale: 0.95 },
+        ];
+        break;
+      case 'msg_marimba':
+        notes = [
+          { freq: 587.33, startOffsetSec: 0.0, durationSec: 0.22, type: 'triangle', gainScale: 0.88 },
+          { freq: 739.99, startOffsetSec: 0.11, durationSec: 0.24, type: 'triangle', gainScale: 0.92 },
+          { freq: 880.0, startOffsetSec: 0.22, durationSec: 0.36, type: 'triangle', gainScale: 0.95 },
+        ];
+        break;
+      case 'msg_ping':
+        notes = [
+          { freq: 880.0, startOffsetSec: 0.0, durationSec: 0.18, gainScale: 0.78, harmonicRatio: 2, harmonicWeight: 0.18 },
+          { freq: 1318.51, startOffsetSec: 0.11, durationSec: 0.36, gainScale: 0.85, harmonicRatio: 2, harmonicWeight: 0.2 },
+        ];
+        break;
+      case 'notif_chime':
+      default:
+        notes = [
+          { freq: 783.99, startOffsetSec: 0.0, durationSec: 0.32, gainScale: 0.82, harmonicRatio: 2, harmonicWeight: 0.22 },
+          { freq: 1046.5, startOffsetSec: 0.14, durationSec: 0.55, gainScale: 0.9, harmonicRatio: 2, harmonicWeight: 0.25 },
+        ];
+        break;
+    }
+
+    const baseTime = ctx.currentTime + 0.015;
+    let totalMs = 0;
+
+    for (const note of notes) {
+      const start = baseTime + note.startOffsetSec;
+      const end = start + note.durationSec;
+      totalMs = Math.max(totalMs, (note.startOffsetSec + note.durationSec) * 1000);
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = note.type ?? 'sine';
+      osc.frequency.setValueAtTime(note.freq, start);
+
+      const peak = Math.max(0.02, volume * 0.4 * (note.gainScale ?? 0.9));
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(peak, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(end + 0.02);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
+      if (!note.type || note.type === 'sine') {
+        const harm = ctx.createOscillator();
+        const harmGain = ctx.createGain();
+        harm.type = 'sine';
+        harm.frequency.setValueAtTime(note.freq * (note.harmonicRatio ?? 2), start);
+        harmGain.gain.setValueAtTime(0.0001, start);
+        harmGain.gain.exponentialRampToValueAtTime(
+          peak * (note.harmonicWeight ?? 0.24),
+          start + 0.01
+        );
+        harmGain.gain.exponentialRampToValueAtTime(
+          0.0001,
+          start + note.durationSec * 0.65
+        );
+        harm.connect(harmGain);
+        harmGain.connect(ctx.destination);
+        harm.start(start);
+        harm.stop(end + 0.02);
+        harm.onended = () => {
+          try {
+            harm.disconnect();
+            harmGain.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      }
+    }
+
+    await new Promise((resolve) => window.setTimeout(resolve, Math.ceil(totalMs) + 40));
+    return true;
   }
 
   public async playSequence(

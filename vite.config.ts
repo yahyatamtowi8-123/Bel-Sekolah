@@ -104,12 +104,12 @@ export default defineConfig(() => {
       {
         name: 'local-cloud-tts-dev-proxy',
         configureServer(server) {
-          server.middlewares.use('/api/tts', async (req, res, next) => {
-            if (req.method !== 'GET') {
-              return next();
-            }
+          const handleTtsRequest = async (
+            reqUrlStr: string,
+            res: import('http').ServerResponse
+          ) => {
             try {
-              const reqUrl = new URL(req.url || '/', 'http://localhost');
+              const reqUrl = new URL(reqUrlStr || '/', 'http://localhost');
               const parsed = sanitizeCloudTtsParams(
                 reqUrl.searchParams.get('tl'),
                 reqUrl.searchParams.get('q')
@@ -135,6 +135,40 @@ export default defineConfig(() => {
               res.statusCode = 500;
               res.end();
             }
+          };
+
+          server.middlewares.use('/api/tts', async (req, res, next) => {
+            if (req.method !== 'GET') {
+              return next();
+            }
+            await handleTtsRequest(req.url || '/', res);
+          });
+
+          server.middlewares.use('/.netlify/functions/', async (req, res) => {
+            const reqUrl = new URL(req.url || '/', 'http://localhost');
+            const fnName = reqUrl.pathname.replace(/^\/+/, '').split('/')[0];
+            if (fnName === 'tts' && req.method === 'GET') {
+              await handleTtsRequest(req.url || '/', res);
+              return;
+            }
+            if (req.method === 'OPTIONS') {
+              res.statusCode = 204;
+              res.end();
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(
+              JSON.stringify({
+                ok: false,
+                configured: false,
+                unconfigured: true,
+                fallbackMode: 'firestore_cloud',
+                error:
+                  'PostgreSQL/Cloud SQL belum ditautkan pada Environment Variables. Sinkronisasi berjalan via Firebase Firestore.',
+              })
+            );
           });
         },
       },

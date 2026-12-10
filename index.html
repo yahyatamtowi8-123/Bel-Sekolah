@@ -29,6 +29,50 @@
       href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Lora:ital,wght@0,400..700;1,400..700&family=Manrope:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Public+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        if (typeof window === 'undefined') return;
+        try {
+          var ownDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var proto = Object.getPrototypeOf(window);
+          var protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'fetch') : undefined;
+          var targetDesc = ownDesc || protoDesc;
+          if (targetDesc && typeof targetDesc.get === 'function' && !targetDesc.set) {
+            var getter = targetDesc.get;
+            if (!ownDesc || ownDesc.configurable) {
+              Object.defineProperty(window, 'fetch', {
+                configurable: true,
+                enumerable: Boolean(targetDesc.enumerable),
+                get: function () {
+                  return getter.call(window);
+                },
+                set: function () {
+                  // Ignore third-party browser extension attempts to overwrite getter-only fetch
+                },
+              });
+            }
+          }
+        } catch (_err) {
+          // Ignore non-configurable host descriptors
+        }
+        window.addEventListener(
+          'error',
+          function (ev) {
+            if (
+              ev &&
+              typeof ev.filename === 'string' &&
+              ev.filename.indexOf('chrome-extension://') === 0
+            ) {
+              ev.preventDefault();
+              if (typeof ev.stopImmediatePropagation === 'function') {
+                ev.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+      })();
+    </script>
   </head>
   <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900">
     <div id="root"></div>

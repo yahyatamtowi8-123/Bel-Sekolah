@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -15,6 +15,8 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AlertToneChannel,
+  AlertToneItemConfig,
   AppearanceSettings,
   AudioSettings,
   AuthSession,
@@ -49,6 +51,7 @@ import {
 } from './DatabaseSyncPanel';
 import { GoogleSheetsSyncCard } from './GoogleSheetsSyncCard';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AlertTonesSettingsCard } from './AlertTonesSettingsCard';
 
 export type BackupSubView =
   | 'cloud_sync'
@@ -78,6 +81,11 @@ interface BackupAndIdentityPanelProps {
   lastSqlSyncAt?: string | null;
   cloudSqlError?: string | null;
   onUpdateIdentity: (next: SchoolIdentity) => void;
+  onUpdateAudioSettings?: (next: AudioSettings) => void;
+  onPreviewAlertTone?: (
+    channel: AlertToneChannel,
+    item: AlertToneItemConfig
+  ) => void;
   openingSound?: GlobalOpeningSoundConfig;
   onUpdateOpeningSound?: (next: GlobalOpeningSoundConfig) => void;
   developerWhatsappNumber?: string;
@@ -135,6 +143,8 @@ export function BackupAndIdentityPanel({
   lastSqlSyncAt = null,
   cloudSqlError = null,
   onUpdateIdentity,
+  onUpdateAudioSettings,
+  onPreviewAlertTone,
   openingSound,
   onUpdateOpeningSound,
   developerWhatsappNumber = '',
@@ -166,6 +176,10 @@ export function BackupAndIdentityPanel({
   const [processingAudio, setProcessingAudio] = useState(false);
   const [draftWhatsapp, setDraftWhatsapp] = useState(developerWhatsappNumber);
   const [savingWhatsapp, setSavingWhatsapp] = useState(false);
+
+  useEffect(() => {
+    setDraftWhatsapp(developerWhatsappNumber);
+  }, [developerWhatsappNumber]);
 
   const compressImageToDataUrl = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -730,6 +744,29 @@ export function BackupAndIdentityPanel({
                 </p>
               ) : null}
             </div>
+          )}
+
+          {isMasterAdmin && onUpdateAudioSettings && (
+            <AlertTonesSettingsCard
+              value={audioSettings.alertTones}
+              isMasterAdmin={true}
+              variant="embedded"
+              onChange={(nextAlertTones) =>
+                onUpdateAudioSettings({
+                  ...audioSettings,
+                  alertTones: nextAlertTones,
+                })
+              }
+              onPreviewTone={(channel, item) => {
+                if (onPreviewAlertTone) {
+                  onPreviewAlertTone(channel, item);
+                } else {
+                  void audioEngine.playAlertTone(channel, item, {
+                    isPreview: true,
+                  });
+                }
+              }}
+            />
           )}
 
           {isMasterAdmin && onUpdateDeveloperWhatsapp && (

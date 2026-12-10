@@ -26,6 +26,7 @@ import {
   normalizeProBillingSettings,
 } from './proTierLogic';
 import { mergeSupportMessages } from './supportChatLogic';
+import { normalizeAlertSoundPreferences } from './alertToneLogic';
 import type { SupportChatMessage } from '../types/bell';
 
 export const SCHOOL_ACCOUNTS_STORAGE_KEY = 'bel_sekolah_accounts_v1';
@@ -396,6 +397,7 @@ export function loadAudioSettings(scopeKey?: string): AudioSettings {
     return {
       ...DEFAULT_AUDIO_SETTINGS,
       ...parsed,
+      alertTones: normalizeAlertSoundPreferences(parsed.alertTones),
     };
   } catch {
     return DEFAULT_AUDIO_SETTINGS;

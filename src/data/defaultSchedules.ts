@@ -6,6 +6,7 @@ import type {
   SchoolIdentity,
   WeeklySchedule,
 } from '../types/bell';
+import { DEFAULT_ALERT_SOUND_PREFERENCES } from '../utils/alertToneLogic';
 
 export const DEFAULT_SCHOOL_IDENTITY: SchoolIdentity = {
   name: 'SMA Negeri 1 Nusantara',
@@ -132,6 +133,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   preBellCustomTextEn:
     'Attention please, {minutes} minutes remaining until {session}. Please prepare orderly.',
   backgroundKeepaliveEnabled: true,
+  alertTones: DEFAULT_ALERT_SOUND_PREFERENCES,
 };
 
 const REGULAR_WEEKDAY_TEMPLATE: Omit<ScheduleItem, 'id'>[] = [
