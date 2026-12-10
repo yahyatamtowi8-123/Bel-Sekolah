@@ -204,6 +204,7 @@ import {
   type GlobalOpeningSoundConfig,
 } from './utils/storage';
 import { AppearancePanel } from './components/AppearancePanel';
+import { AlertTonesSettingsCard } from './components/AlertTonesSettingsCard';
 import {
   AudioSettingsPanel,
   type AudioSubView,
@@ -706,7 +707,7 @@ export default function App() {
 
   const handleSelectView = useCallback(
     (view: AppView) => {
-      if (isMasterAdmin && (view === 'display' || view === 'audio')) {
+      if (isMasterAdmin && view === 'display') {
         setActiveView('dashboard');
         return;
       }
@@ -3891,6 +3892,7 @@ export default function App() {
     'dashboard',
     'pro',
     'support',
+    'audio',
     'history',
     'appearance',
     'backup',
@@ -3999,7 +4001,9 @@ export default function App() {
         ? 'Riwayat Siaran, Aktivitas & Offline'
         : 'Riwayat Siaran & Aktivitas'
       : effectiveView === 'audio'
-      ? 'Pengaturan Audio, Bel & Karakter Suara'
+      ? isMasterAdmin
+        ? 'Nada Notifikasi & Nada Pesan Masuk'
+        : 'Pengaturan Audio, Bel & Karakter Suara'
       : effectiveView === 'appearance'
       ? 'Tampilan Aplikasi & Tipografi'
       : isMasterAdmin
@@ -4128,8 +4132,7 @@ export default function App() {
                   setProSubView('verifikasi');
                 }}
                 onNavigateToAlertSettings={() => {
-                  handleSelectView('backup');
-                  setBackupSubView('identitas');
+                  handleSelectView('audio');
                 }}
               />
             )}
@@ -4375,6 +4378,21 @@ export default function App() {
               />
             )}
 
+            {effectiveView === 'audio' && isMasterAdmin && (
+              <AlertTonesSettingsCard
+                value={effectiveAudioSettings.alertTones}
+                isMasterAdmin={true}
+                variant="card"
+                onChange={(nextAlertTones) =>
+                  handleUpdateAudioSettings({
+                    ...audioSettings,
+                    alertTones: nextAlertTones,
+                  })
+                }
+                onPreviewTone={handlePreviewAlertTone}
+              />
+            )}
+
             {effectiveView === 'audio' && !isMasterAdmin && (
               <AudioSettingsPanel
                 activeSubMenu={audioSubView}
@@ -4481,6 +4499,12 @@ export default function App() {
                 onGoToProVerification={() => {
                   handleSelectView('pro');
                   setProSubView('verifikasi');
+                }}
+                onOpenAlertSettings={() => {
+                  handleSelectView('audio');
+                  if (!isMasterAdmin) {
+                    setAudioSubView('otomasi_audio');
+                  }
                 }}
               />
             )}

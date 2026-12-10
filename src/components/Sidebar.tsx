@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BellRing,
   Building2,
   Cloud,
   Crown,
@@ -211,6 +212,11 @@ export function Sidebar({
           label: 'Laporan Pelanggan',
           icon: MessageSquare,
           badgeCount: unreadSupportCount,
+        },
+        {
+          id: 'audio',
+          label: 'Nada Notifikasi & Pesan',
+          icon: BellRing,
         },
         {
           id: 'history',

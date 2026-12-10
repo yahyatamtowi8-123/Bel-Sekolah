@@ -143,9 +143,10 @@ export function MasterNotificationBar({
                   }}
                   title="Pengaturan Nada Notifikasi"
                   aria-label="Buka Pengaturan Nada Notifikasi"
-                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Volume2 className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" aria-hidden="true" />
+                  <span>Atur Nada</span>
                 </button>
               )}
               {onRefresh && (

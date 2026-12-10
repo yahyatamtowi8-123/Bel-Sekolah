@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import type {
   AuthSession,
@@ -50,6 +51,7 @@ interface SupportChatPanelProps {
   onManualSync: () => Promise<void> | void;
   onGoToSchoolRegistry?: () => void;
   onGoToProVerification?: () => void;
+  onOpenAlertSettings?: () => void;
 }
 
 const QUICK_PROMPTS: { category: SupportChatCategory; label: string; text: string }[] = [
@@ -116,6 +118,7 @@ export function SupportChatPanel({
   onManualSync,
   onGoToSchoolRegistry,
   onGoToProVerification,
+  onOpenAlertSettings,
 }: SupportChatPanelProps) {
   const [draftText, setDraftText] = useState('');
   const [category, setCategory] = useState<SupportChatCategory>('umum');
@@ -774,19 +777,33 @@ export function SupportChatPanel({
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="support-sync-btn"
-            onClick={() => void onManualSync()}
-            disabled={isSyncing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Segarkan Chat
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenAlertSettings && (
+              <button
+                type="button"
+                data-testid="support-alert-settings-btn"
+                onClick={onOpenAlertSettings}
+                title="Pengaturan Nada Pesan Masuk"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                <Volume2 className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" aria-hidden="true" />
+                <span className="hidden sm:inline">Atur Nada</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="support-sync-btn"
+              onClick={() => void onManualSync()}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              Segarkan Chat
+            </button>
+          </div>
         </div>
 
         {renderDeleteToolbar()}
@@ -823,19 +840,34 @@ export function SupportChatPanel({
                 {threads.length} Sekolah · {totalUnreadForMaster} Belum Dibaca
               </p>
             </div>
-            <button
-              type="button"
-              data-testid="support-sync-btn"
-              onClick={() => void onManualSync()}
-              disabled={isSyncing}
-              aria-label="Segarkan Pesan Pelanggan"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenAlertSettings && (
+                <button
+                  type="button"
+                  data-testid="support-alert-settings-btn"
+                  onClick={onOpenAlertSettings}
+                  title="Pengaturan Nada Pesan Masuk"
+                  aria-label="Atur Nada Pesan Masuk"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" aria-hidden="true" />
+                  <span>Nada</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="support-sync-btn"
+                onClick={() => void onManualSync()}
+                disabled={isSyncing}
+                aria-label="Segarkan Pesan Pelanggan"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
 
           <div className="relative">
